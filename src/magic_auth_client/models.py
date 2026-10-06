@@ -119,9 +119,6 @@ class ActionResponse(_AuthModel):
     message: str | None = None
 
 
-# Kept as a private compatibility alias for code that imported the old implementation
-# detail. New code should use the public ``ActionResponse`` name.
-_BaseResponse = ActionResponse
 
 
 class TokenPair(_AuthModel):
@@ -129,7 +126,6 @@ class TokenPair(_AuthModel):
 
     access_token: str | None = None
     refresh_token: str | None = None
-    session_token: str | None = None  # deprecated alias for access_token
     token_type: str = "Bearer"
     expires_in: int | None = None
     refresh_expires_in: int | None = None

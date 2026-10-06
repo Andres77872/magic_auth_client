@@ -89,16 +89,16 @@ def _session_credential(
     operation: str,
     *,
     token: str | None,
-    session_token: str | None,
+    access_cookie: str | None,
 ) -> tuple[str | None, dict[str, str] | None]:
     """Require exactly one access-token transport and return request parts."""
-    if bool(token) == bool(session_token):
+    if bool(token) == bool(access_cookie):
         raise ValueError(
-            f"{operation} requires exactly one of token or session_token"
+            f"{operation} requires exactly one of token or access_cookie"
         )
     if token:
         return token, None
-    return None, {constants.COOKIE_SESSION: str(session_token)}
+    return None, {constants.COOKIE_ACCESS: str(access_cookie)}
 
 
 class MagicAuthClient:
@@ -285,7 +285,6 @@ class MagicAuthClient:
         username: str,
         password: str,
         *,
-        email: str | None = None,
         user_group_hash: str | None = None,
         user_agent: str | None = None,
         client_ip: str | None = None,
@@ -305,7 +304,6 @@ class MagicAuthClient:
             data={
                 "username": username,
                 "password": password,
-                "email": email,
                 "user_group_hash": resolved,
             },
             headers=_request_headers(user_agent=user_agent, client_ip=client_ip),
@@ -315,12 +313,12 @@ class MagicAuthClient:
         self,
         *,
         token: str | None = None,
-        session_token: str | None = None,
+        access_cookie: str | None = None,
         user_agent: str | None = None,
         client_ip: str | None = None,
     ) -> ValidateSessionResponse:
         """Validate an access token. Provide ``token`` (Bearer header) or
-        ``session_token`` (cookie).
+        ``access_cookie`` (cookie).
 
         Note: the provider may return HTTP 200 with ``valid=False``; this method does
         not raise in that case — inspect ``.valid`` on the result.
@@ -328,7 +326,7 @@ class MagicAuthClient:
         bearer_token, cookies = _session_credential(
             "validate",
             token=token,
-            session_token=session_token,
+            access_cookie=access_cookie,
         )
         return await self._request(
             "GET",
@@ -623,7 +621,7 @@ class MagicAuthClient:
         self,
         *,
         token: str | None = None,
-        session_token: str | None = None,
+        access_cookie: str | None = None,
         user_agent: str | None = None,
         client_ip: str | None = None,
     ) -> LogoutResponse:
@@ -632,7 +630,7 @@ class MagicAuthClient:
         bearer_token, cookies = _session_credential(
             "logout",
             token=token,
-            session_token=session_token,
+            access_cookie=access_cookie,
         )
         return await self._request(
             "POST",
@@ -743,96 +741,7 @@ class MagicAuthClient:
             ),
         )
 
-    # Google OAuth (agnostic legs) ---------------------------------------------
-    async def start_google_oauth(
-        self,
-        provider_init_token: str,
-        *,
-        redirect_uri: str,
-        return_origin: str,
-        remember_me: bool = False,
-        user_agent: str | None = None,
-        client_ip: str | None = None,
-    ) -> str:
-        """Begin the Google OAuth flow and return Google's authorization URL.
 
-        POSTs the opaque ``provider_init_token`` (minted by the calling project's
-        BFF, which keeps the strict project/group scope server-side) to the
-        provider's ``/auth/google/start``. The provider redeems it server-to-server,
-        creates PKCE/nonce state, and replies with a 303 to Google. This method does
-        NOT follow that redirect — it returns the ``Location`` (Google authorization
-        URL) for the BFF to hand to the browser as a top-level navigation. The
-        provider is agnostic about the project: ``redirect_uri`` (where Google sends
-        the user back — typically the BFF callback) and ``return_origin`` (the SPA
-        origin) are supplied by the BFF and validated against the provider allowlists.
-
-        Raises :class:`AuthApiError` if the provider rejects the request (provider
-        disabled, invalid/replayed provider-init, redirect/origin not allowed).
-        """
-        req_headers: dict[str, str] = {
-            constants.HEADER_USER_AGENT: user_agent or self._config.user_agent,
-            constants.HEADER_ACCEPT: "application/json",
-        }
-        if client_ip:
-            req_headers[constants.HEADER_FORWARDED_FOR] = client_ip
-        body = {
-            "provider_init_token": provider_init_token,
-            "redirect_uri": redirect_uri,
-            "return_origin": return_origin,
-            "remember_me": remember_me,
-        }
-        try:
-            response = await self._client.request(
-                "POST",
-                self._config.google_oauth_start_endpoint,
-                json=body,
-                headers=req_headers,
-                follow_redirects=False,
-            )
-        except httpx.HTTPError as exc:
-            raise AuthTransportError(cause=exc) from exc
-
-        if response.is_redirect:
-            location = response.headers.get("location")
-            if not location:
-                raise AuthTransportError(
-                    "Google OAuth start returned a redirect without a Location header"
-                )
-            return location
-        if response.status_code >= 400:
-            raise parse_error_response(response)
-        raise AuthTransportError(
-            f"Google OAuth start expected a redirect, got HTTP {response.status_code}"
-        )
-
-    async def complete_google_oauth(
-        self,
-        code: str,
-        state: str,
-        *,
-        user_agent: str | None = None,
-        client_ip: str | None = None,
-    ) -> LoginResponse:
-        """Complete the Google OAuth callback and return the issued session.
-
-        GETs the provider's ``/auth/google/callback`` with the ``code`` and ``state``
-        Google returned. The provider consumes the one-time state, exchanges the code,
-        verifies the ID token, and resolves/provisions the user into the group the BFF
-        bound via provider-init, returning a :class:`LoginResponse` — the same shape as
-        password login, including the refresh token. Intended to be called
-        server-to-server by the BFF (no browser cookies are required; CSRF rests on the
-        single-use ``state`` + PKCE + nonce).
-
-        Raises :class:`AuthApiError` on any OAuth failure (invalid/replayed state,
-        code-exchange failure, ID-token rejected, provisioning denied).
-        """
-        return await self._request(
-            "GET",
-            self._config.google_oauth_callback_endpoint,
-            model=LoginResponse,
-            params={"code": code, "state": state},
-            headers=_request_headers(user_agent=user_agent, client_ip=client_ip),
-        )
 
     # Provider-agnostic OAuth (any connection key) ------------------------------
     def _require_project_api_key(self, operation: str, override: str | None) -> str:
@@ -856,15 +765,13 @@ class MagicAuthClient:
         user_agent: str | None = None,
         client_ip: str | None = None,
     ) -> OAuthInitResponse:
-        """Mint a single-use init token for ``connection`` (inverted handshake).
+        """Mint a single-use init token for ``connection``.
 
         POSTs to ``/auth/oauth/init`` authenticated with the project-scoped API key
         (``X-API-Key``). The provider derives the project from that credential and the
         provisioning group from the binding, so a caller MUST NOT send ``project_hash``
         or ``user_group_hash`` — the provider rejects bodies that carry them. The
-        returned ``init_token`` is handed straight to :meth:`oauth_start`; it is the
-        replacement for the consumer-minted provider-init token, and no callback into
-        the consumer takes place.
+        returned ``init_token`` is passed to :meth:`oauth_start` to begin the flow.
 
         Raises :class:`AuthApiError` if the credential is rejected, the binding is
         missing/disabled, or ``return_origin`` is not on the binding's allow-list.
@@ -928,8 +835,7 @@ class MagicAuthClient:
         POSTs ``/auth/oauth/start``. The connection, project, provisioning group and
         return origin all come from the init token, so this body carries nothing the
         browser could influence beyond the ``redirect_uri``, which the provider
-        validates against the binding's allow-list. Like :meth:`start_google_oauth`,
-        the ``303`` is NOT followed — the ``Location`` is returned for the BFF to hand
+        validates against the binding's allow-list. The ``303`` is NOT followed — the ``Location`` is returned for the BFF to hand
         to the browser as a top-level navigation.
 
         ``remember_me`` is the one exception: it is a user preference rather than
@@ -1461,7 +1367,7 @@ class MagicAuthClient:
         self,
         *,
         delegation_api_key: str,
-        session_token: str,
+        access_token: str,
         target_project_hash: str | None = None,
         trusted_clients: Mapping[str, Iterable[str]] | None = None,
         enabled: bool | None = None,
@@ -1484,7 +1390,7 @@ class MagicAuthClient:
         if not is_enabled:
             raise DelegationError("delegated_auth_disabled", status_code=403, message="Delegated auth is not enabled")
 
-        if not session_token:
+        if not access_token:
             raise DelegationError("delegated_missing_subject", status_code=401, message="Authentication required")
 
         raw_trusted = self._config.delegation_trusted_clients if trusted_clients is None else trusted_clients
@@ -1534,7 +1440,7 @@ class MagicAuthClient:
 
         # 2) Validate the subject's session.
         session_resp = await self.validate(
-            token=session_token,
+            token=access_token,
             user_agent=user_agent,
             client_ip=client_ip,
         )

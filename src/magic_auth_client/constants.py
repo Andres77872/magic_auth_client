@@ -8,7 +8,7 @@ semantic names. ``ERROR_CODE_NAMES`` lets callers branch on the friendly name in
 
 from __future__ import annotations
 
-__version__ = "0.4.1"
+__version__ = "1.0.0"
 
 # Defaults ---------------------------------------------------------------------
 DEFAULT_BASE_URL = "http://localhost:8005"
@@ -26,11 +26,6 @@ PATH_REFRESH = "/auth/refresh"
 PATH_SWITCH_PROJECT = "/auth/switch-project"
 PATH_CHECK_AVAILABILITY = "/auth/check-availability"
 PATH_PROFILE = "/users/profile"
-# Google OAuth (agnostic legs only — the BFF owns provider-init + the browser return) -
-# Deprecated aliases onto the provider-agnostic pipeline below; kept working by the
-# provider for at least one consumer release cycle.
-PATH_GOOGLE_OAUTH_START = "/auth/google/start"
-PATH_GOOGLE_OAUTH_CALLBACK = "/auth/google/callback"
 # Provider-agnostic OAuth (any connection key: google, microsoft, …) ----------------
 # Inverted handshake: the project's backend authenticates to ``/auth/oauth/init`` with
 # its project-scoped API key and receives an init token. The provider derives project,
@@ -80,7 +75,7 @@ HEADER_RETRY_AFTER = "Retry-After"
 # provider can build agnostic user-facing links (email activation / password reset)
 # from where the user actually is, instead of its own bind address.
 HEADER_PUBLIC_BASE_URL = "X-Public-Base-Url"
-COOKIE_SESSION = "session_token"
+COOKIE_ACCESS = "access_token"
 COOKIE_REFRESH = "refresh_token"
 
 # Wire error code -> friendly name (mirrors api.auth/src/Util/error_handler.py) ----
@@ -169,7 +164,7 @@ ERROR_CODE_NAMES: dict[str, str] = {
     # Google OAuth / external identity
     "EXT_8010": "OAUTH_PROVIDER_NOT_CONFIGURED",
     "EXT_8011": "OAUTH_PROVIDER_DISABLED",
-    "EXT_8012": "OAUTH_PROVIDER_INIT_INVALID",
+    "EXT_8012": "OAUTH_INIT_INVALID",
     "EXT_8013": "OAUTH_REDIRECT_URI_NOT_ALLOWED",
     "EXT_8014": "OAUTH_STATE_INVALID",
     "EXT_8015": "OAUTH_STATE_EXPIRED",

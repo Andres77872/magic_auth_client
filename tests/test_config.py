@@ -1,4 +1,4 @@
-"""Tests for MagicAuthConfig and from_env() drop-in compatibility."""
+"""Tests for MagicAuthConfig and canonical environment configuration."""
 
 from __future__ import annotations
 
@@ -86,8 +86,8 @@ def test_from_env_delegation_defaults():
     assert cfg.delegation_trusted_clients == {}
 
 
-# Env-var alias compatibility (magic-worlds-api conventions) -------------------
-def test_from_env_fallback_aliases():
+# Retired environment names do not change current configuration -------------------
+def test_removed_environment_names_are_ignored():
     cfg = MagicAuthConfig.from_env(
         {
             "AUTH_API_URL": "https://mw.example.com/",
@@ -95,12 +95,13 @@ def test_from_env_fallback_aliases():
             "AUTH_API_TIMEOUT": "2.5",
         }
     )
-    assert cfg.base_url == "https://mw.example.com"
-    assert cfg.user_agent == "magic-worlds-api/1.0"
-    assert cfg.timeout_seconds == 2.5
+    defaults = MagicAuthConfig.from_env({})
+    assert cfg.base_url == defaults.base_url
+    assert cfg.user_agent == defaults.user_agent
+    assert cfg.timeout_seconds == defaults.timeout_seconds
 
 
-def test_canonical_env_wins_over_alias():
+def test_canonical_environment_is_used_with_retired_names_present():
     cfg = MagicAuthConfig.from_env(
         {
             "AUTH_SERVICE_BASE_URL": "https://canonical",

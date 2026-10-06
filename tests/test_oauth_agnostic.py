@@ -339,13 +339,15 @@ def test_from_env_reads_the_project_api_key():
     assert API_KEY not in repr(config)
 
 
-def test_google_named_methods_are_unchanged():
-    """The deprecated Google wrappers must keep their own endpoints and signatures."""
-    from inspect import signature
 
+
+def test_google_alias_methods_and_configuration_are_removed():
     from magic_auth_client import MagicAuthClient
+    assert not hasattr(MagicAuthClient, "start_google_oauth")
+    assert not hasattr(MagicAuthClient, "complete_google_oauth")
+    assert "google_oauth_start_url" not in MagicAuthConfig.__dataclass_fields__
+    assert "google_oauth_callback_url" not in MagicAuthConfig.__dataclass_fields__
 
-    assert "provider_init_token" in signature(MagicAuthClient.start_google_oauth).parameters
-    config = MagicAuthConfig(base_url="http://auth.test")
-    assert config.google_oauth_start_endpoint == "http://auth.test/auth/google/start"
-    assert config.google_oauth_callback_endpoint == "http://auth.test/auth/google/callback"
+
+def test_error_code_names_use_current_init_contract():
+    assert ERROR_CODE_NAMES["EXT_8012"] == "OAUTH_INIT_INVALID"

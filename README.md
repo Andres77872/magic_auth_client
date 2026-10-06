@@ -70,12 +70,6 @@ Per-endpoint override URLs (`AUTH_LOGIN_URL`, `AUTH_VALIDATE_URL`, …) take pre
 over `base_url`. `platform/login`, `switch-project`, and `check-availability` have no
 override and always resolve from `base_url`.
 
-**Env-var aliases.** `from_env()` also accepts `magic-worlds-api`'s names as fallbacks
-(the canonical name wins when both are set): `AUTH_API_URL` → `base_url`,
-`AUTH_PROVIDER_USER_AGENT` → `user_agent`, `AUTH_API_TIMEOUT` → `timeout_seconds`. So a
-single `MagicAuthConfig.from_env()` is a drop-in for both `api.magic_llm` and
-`magic-worlds-api`.
-
 ## Connection pooling
 
 Pass a dedicated `httpx.AsyncClient` to reuse a connection pool across auth requests.
@@ -96,7 +90,7 @@ auth = MagicAuthClient(MagicAuthConfig.from_env(), http_client=shared)
 
 When no client is passed, `MagicAuthClient` creates and owns one (closed by `aclose()`
 / `async with`) with the same reject-all cookie behavior. Explicit per-call cookie
-transports such as `validate(session_token=...)` and `refresh(..., use_cookie=True)`
+transports such as `validate(access_cookie=...)` and `refresh(..., use_cookie=True)`
 still work; only response-cookie persistence is disabled.
 
 ## API
@@ -107,10 +101,10 @@ All methods are `async` and return a typed pydantic model.
 |---|---|---|
 | `login(username, password, *, project_hash=None, remember_me=False)` | `POST /auth/login` | `project_hash` required (or config default) |
 | `platform_login(username, password, *, remember_me=False)` | `POST /auth/platform/login` | root/admin, no project |
-| `register(username, password, *, email=None, user_group_hash=None)` | `POST /auth/register` | `user_group_hash` required (or config default) |
-| `validate(*, token=None, session_token=None)` | `GET /auth/validate` | Bearer or `session_token` cookie; 200/`valid=False` not raised |
+| `register(username, password, *, user_group_hash=None)` | `POST /auth/register` | `user_group_hash` required (or config default); enroll email with `add_email()` |
+| `validate(*, token=None, access_cookie=None)` | `GET /auth/validate` | Bearer or `access_token` cookie; 200/`valid=False` not raised |
 | `validate_api_key(api_key)` | `POST /auth/validate-api-key` | `X-API-Key` only; never sends `Authorization` |
-| `logout(*, token=None, session_token=None)` | `POST /auth/logout` | |
+| `logout(*, token=None, access_cookie=None)` | `POST /auth/logout` | |
 | `refresh(refresh_token, *, use_cookie=False)` | `POST /auth/refresh` | form/cookie, never Bearer |
 | `switch_project(access_token, project_hash, *, refresh_token=None)` | `POST /auth/switch-project` | Bearer header + form body |
 | `check_availability(*, username=None, email=None)` | `POST /auth/check-availability` | |
@@ -128,9 +122,7 @@ All methods are `async` and return a typed pydantic model.
 | `oauth_start(init_token, redirect_uri, *, remember_me=None)` | `POST /auth/oauth/start` | returns the provider's authorization URL (the 303 `Location`; not followed); `remember_me` is sent only when not `None` |
 | `oauth_callback(code, state, *, iss=None, error=None)` | `GET /auth/oauth/callback` | server-to-server; returns a `LoginResponse` |
 | `list_oauth_providers()` | `GET /auth/oauth/providers` | project-scoped `X-API-Key`; enabled connections for the login page |
-| `start_google_oauth(provider_init_token, *, redirect_uri, return_origin, remember_me=False)` | `POST /auth/google/start` | **deprecated alias**; returns Google's authorization URL (the 303 `Location`; not followed) |
-| `complete_google_oauth(code, state)` | `GET /auth/google/callback` | **deprecated alias**; server-to-server; returns a `LoginResponse` |
-| `validate_delegated_session(*, delegation_api_key, session_token, …)` | `validate-api-key` + `validate` | see [Delegated auth](#delegated-auth) |
+| `validate_delegated_session(*, delegation_api_key, access_token, …)` | `validate-api-key` + `validate` | see [Delegated auth](#delegated-auth) |
 
 ### Server-to-server, entitlement and system surfaces
 
@@ -187,7 +179,6 @@ They also accept a per-call `user_agent` override where request attribution is u
 
 `oauth_init` / `oauth_start` / `oauth_callback` / `list_oauth_providers` are connection-parameterised and use the **inverted handshake**: the BFF authenticates to `/auth/oauth/init` with a project-scoped API key (`project_api_key` on the config, or `AUTH_PROJECT_API_KEY` via `from_env`; sent as `X-API-Key`, never logged, excluded from the config's `repr`). The provider derives the project from that credential and the provisioning group from the binding, so the body must not carry `project_hash` or `user_group_hash` — and the provider never calls back into the consumer. After `oauth_init`, `oauth_start` takes the `init_token`, the `redirect_uri` and optionally `remember_me`; everything that is *scope* — project, connection, return origin, provisioning group — was fixed at init time and cannot be influenced here. `remember_me` is the exception: it is a user preference, so the provider lets a start request override the value bound at init. It is sent only when it is not `None`, and only a real JSON boolean overrides — pass `None` (the default) to leave the init-time value alone, which is not the same as passing `False`.
 
-`start_google_oauth` / `complete_google_oauth` are the **deprecated** Google-named wrappers for the legacy handshake, where the consumer mints the opaque `provider_init_token` itself and the provider redeems it at the consumer's internal endpoint. They are unchanged and keep working; new code should use the connection-parameterised methods.
 
 Two callback error codes deserve their own message in a UI rather than a generic failure: `EXT_8031` (`OAUTH_USER_CANCELLED` — the user cancelled at the provider, HTTP 400) and `EXT_8032` (`OAUTH_ACCOUNT_LINK_REQUIRED` — an existing local account owns this e-mail, so the user must sign in and link, HTTP 409). Branch on `AuthApiError.error_name`, never on the provider's name.
 
@@ -198,14 +189,14 @@ user from another project. There is **no special provider endpoint** — the cli
 composes two existing calls and applies a local trust policy:
 
 1. `validate_api_key(delegation_api_key)` — validate the delegation key (`X-API-Key`).
-2. `validate(token=session_token)` — validate the subject's Bearer session.
+2. `validate(token=access_token)` — validate the subject's Bearer session.
 3. Run the trust-policy checks below; on success return a `DelegatedSession` whose
    identity is the **subject** user, with the delegator/key as metadata.
 
 ```python
 result = await auth.validate_delegated_session(
     delegation_api_key="sk_pub1.secret",   # X-API-Key of the calling service
-    session_token="subject-bearer-token",  # the subject user's session
+    access_token="subject-bearer-token",  # the subject user's session
     # target_project_hash / trusted_clients / enabled default to the config below
 )
 print(result.user_hash, result.source_project_hash, result.delegator_user_hash)
@@ -273,7 +264,7 @@ Rate-limited responses preserve the raw `Retry-After` header in `.retry_after`.
 `details.retry_after_seconds` value and otherwise parses a delta-seconds header; an
 HTTP-date remains available only in `.retry_after`. Invalid JSON raises
 `AuthTransportError`; a syntactically valid but malformed 2xx response preserves
-Pydantic's `ValidationError` for backward compatibility with existing consumers.
+Pydantic's `ValidationError` when the response does not satisfy its endpoint schema.
 
 ## Notes / non-goals
 

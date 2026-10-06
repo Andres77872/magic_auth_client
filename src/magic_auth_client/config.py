@@ -84,8 +84,6 @@ class MagicAuthConfig:
     validate_url: str | None = None
     api_key_validate_url: str | None = None
     profile_url: str | None = None
-    google_oauth_start_url: str | None = None
-    google_oauth_callback_url: str | None = None
     project_hash: str | None = None
     user_group_hash: str | None = None
     # Project-scoped API key for the provider-agnostic OAuth surface. It is sent as
@@ -148,13 +146,7 @@ class MagicAuthConfig:
     def profile_endpoint(self) -> str:
         return self._resolve(self.profile_url, constants.PATH_PROFILE)
 
-    @property
-    def google_oauth_start_endpoint(self) -> str:
-        return self._resolve(self.google_oauth_start_url, constants.PATH_GOOGLE_OAUTH_START)
 
-    @property
-    def google_oauth_callback_endpoint(self) -> str:
-        return self._resolve(self.google_oauth_callback_url, constants.PATH_GOOGLE_OAUTH_CALLBACK)
 
     # Provider-agnostic OAuth (no env override; always resolved from base_url) -----
     @property
@@ -279,27 +271,19 @@ class MagicAuthConfig:
     def from_env(cls, env: Mapping[str, str] | None = None) -> "MagicAuthConfig":
         """Build a config from environment variables.
 
-        Primary names mirror ``api.magic_llm/src/util/const.py``. Fallback aliases let
-        the same call serve ``magic-worlds-api``'s conventions too (the canonical name
-        wins when both are set):
-
-        * ``base_url``: ``AUTH_SERVICE_BASE_URL`` else ``AUTH_API_URL``
-        * ``user_agent``: ``AUTH_FORWARD_USER_AGENT`` else ``AUTH_PROVIDER_USER_AGENT``
-        * ``timeout_seconds``: ``AUTH_FORWARD_TIMEOUT_SECONDS`` else ``AUTH_API_TIMEOUT``
-        * ``verify_tls``: ``AUTH_VERIFY_TLS`` (defaults to true)
-        * ``project_api_key``: ``AUTH_PROJECT_API_KEY`` (only needed for the
-          provider-agnostic ``/auth/oauth/init`` and ``/auth/oauth/providers`` calls)
+        ``AUTH_SERVICE_BASE_URL``, ``AUTH_FORWARD_USER_AGENT`` and
+        ``AUTH_FORWARD_TIMEOUT_SECONDS`` configure the provider connection.
+        ``AUTH_VERIFY_TLS`` defaults to true. ``AUTH_PROJECT_API_KEY`` supplies
+        the project API key for OAuth init and provider discovery.
         """
         e = env if env is not None else os.environ
-        base_raw = e.get("AUTH_SERVICE_BASE_URL") or e.get("AUTH_API_URL") or constants.DEFAULT_BASE_URL
+        base_raw = e.get("AUTH_SERVICE_BASE_URL") or constants.DEFAULT_BASE_URL
         user_agent = (
             e.get("AUTH_FORWARD_USER_AGENT")
-            or e.get("AUTH_PROVIDER_USER_AGENT")
             or constants.DEFAULT_USER_AGENT
         )
         timeout_raw = (
             e.get("AUTH_FORWARD_TIMEOUT_SECONDS")
-            or e.get("AUTH_API_TIMEOUT")
             or str(constants.DEFAULT_TIMEOUT_SECONDS)
         )
         delegation_enabled = (e.get("DELEGATED_AUTH_ENABLED") or "").strip().lower() in _TRUTHY
@@ -312,8 +296,6 @@ class MagicAuthConfig:
             validate_url=e.get("AUTH_VALIDATE_URL"),
             api_key_validate_url=e.get("AUTH_API_KEY_VALIDATE_URL"),
             profile_url=e.get("AUTH_PROFILE_URL"),
-            google_oauth_start_url=e.get("AUTH_GOOGLE_START_URL"),
-            google_oauth_callback_url=e.get("AUTH_GOOGLE_CALLBACK_URL"),
             project_hash=e.get("PROJECT_HASH"),
             user_group_hash=e.get("USER_GROUP_HASH"),
             project_api_key=e.get("AUTH_PROJECT_API_KEY"),

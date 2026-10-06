@@ -17,7 +17,7 @@ async def test_borrowed_client_rejects_and_never_replays_provider_cookies():
             200,
             json={"success": True, "access_token": "access"},
             headers=[
-                ("set-cookie", "session_token=provider-access; Path=/"),
+                ("set-cookie", "access_token=provider-access; Path=/"),
                 ("set-cookie", "refresh_token=provider-refresh; Path=/auth"),
             ],
         )
@@ -54,7 +54,7 @@ async def test_borrowed_client_rejects_preconfigured_cookie_state(
     header_name,
 ):
     if source == "jar":
-        http_client = httpx.AsyncClient(cookies={"session_token": "shared-secret"})
+        http_client = httpx.AsyncClient(cookies={"access_token": "shared-secret"})
     else:
         assert header_name is not None
         http_client = httpx.AsyncClient(headers={header_name: "shared-secret"})

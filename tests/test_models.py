@@ -10,7 +10,7 @@ from magic_auth_client import (
     LoginResponse,
     ValidateSessionResponse,
 )
-from magic_auth_client.models import TokenPair, _BaseResponse
+from magic_auth_client.models import TokenPair
 
 
 def test_extra_fields_ignored():
@@ -36,10 +36,9 @@ def test_token_pair_defaults():
     assert tp.remember_me is False
 
 
-def test_action_response_is_public_and_private_name_is_compatibility_alias():
+def test_action_response_is_public():
     response = ActionResponse(success=True, message="accepted")
     assert response.message == "accepted"
-    assert _BaseResponse is ActionResponse
 
 
 def test_login_response_collection_defaults():

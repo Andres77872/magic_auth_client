@@ -141,18 +141,20 @@ async def test_register_uses_config_group_and_omits_none(make_client, recorder):
         )
     )
     client = make_client(rec)
-    resp = await client.register("bob", "pw", email="b@x.io")
+    resp = await client.register("bob", "pw")
     assert isinstance(resp, RegisterResponse)
     body = form(rec.last)
     assert body["user_group_hash"] == ["GROUP"]
-    assert body["email"] == ["b@x.io"]
+    assert "email" not in body
 
 
-async def test_register_omits_none_email(make_client, recorder):
+async def test_register_requires_dedicated_email_enrollment(make_client, recorder):
     rec = recorder(lambda r: httpx.Response(200, json={"success": True}))
     client = make_client(rec)
     await client.register("bob", "pw", user_group_hash="G")
     assert "email" not in form(rec.last)
+    with pytest.raises(TypeError):
+        await client.register("bob", "pw", email="b@example.com")
 
 
 async def test_validate_uses_bearer_header(make_client, recorder):
@@ -174,10 +176,10 @@ async def test_validate_uses_bearer_header(make_client, recorder):
 async def test_validate_uses_cookie(make_client, recorder):
     rec = recorder(lambda r: httpx.Response(200, json={"success": True, "valid": True}))
     client = make_client(rec)
-    await client.validate(session_token="cook")
+    await client.validate(access_cookie="cook")
     req = rec.last
     assert "authorization" not in req.headers
-    assert req.headers["cookie"] == "session_token=cook"
+    assert req.headers["cookie"] == "access_token=cook"
 
 
 async def test_validate_valid_false_does_not_raise(make_client, recorder):
@@ -203,7 +205,7 @@ async def test_validate_rejects_ambiguous_token_transports(make_client, recorder
     client = make_client(rec)
 
     with pytest.raises(ValueError, match="exactly one"):
-        await client.validate(token="bearer", session_token="cookie")
+        await client.validate(token="bearer", access_cookie="cookie")
 
     assert rec.requests == []
 
