@@ -310,3 +310,20 @@ pytest -p no:cacheprovider
 ```
 
 Tests run fully offline using `httpx.MockTransport` — no live auth service needed.
+
+## MCP resource servers
+
+Pass a backend-only `MCPResource(issuer=..., resource_id=..., secret=...)` to
+`await client.introspect_mcp_token(token, resource=service)`. The client sends
+the opaque token to the registered HTTPS issuer's `/oauth/introspect` endpoint
+with the service's Basic credentials. It returns `None` for an inactive token,
+an `MCPIdentity` for an active token, and raises `AuthTransportError` for a
+failed service exchange. Deny access on failure. Check issuer, exact audience,
+expiry, scope, application, project and local authorization on every request.
+Only explicitly registered administrative resources receive a current
+`user_type`. Do not infer a role from a successful exchange.
+
+For a sensitive web approval, use `validate(token=..., include_recent_auth=True)`
+with the platform session. Require `valid`, the correct project and actor, and
+`(response.session or {}).get("recent_auth") is True`. A refreshed access token
+alone does not prove a recent sign-in. Older issuers omit that optional proof.

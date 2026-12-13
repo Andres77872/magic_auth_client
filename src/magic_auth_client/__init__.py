@@ -25,6 +25,7 @@ from .exceptions import (
     MagicAuthError,
     parse_error_response,
 )
+from .mcp import MCPIdentity, MCPResource
 from .models import (
     ActionResponse,
     ApiKeyInfo,
@@ -74,6 +75,8 @@ from .models import (
 __all__ = [
     "__version__",
     # client + config
+    "MCPIdentity",
+    "MCPResource",
     "MagicAuthClient",
     "MagicAuthConfig",
     "parse_trusted_clients",

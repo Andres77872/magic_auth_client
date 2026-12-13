@@ -18,6 +18,7 @@ from . import constants
 from .config import MagicAuthConfig
 from .cookies import RejectingCookieJar, isolate_provider_cookies
 from .exceptions import AuthTransportError, DelegationError, parse_error_response
+from .mcp import MCPIdentity, MCPResource
 from .models import (
     ActionResponse,
     BillingCatalogResponse,
@@ -224,6 +225,50 @@ class MagicAuthClient:
             parsed._http_status = response.status_code
         return parsed
 
+    async def introspect_mcp_token(
+        self, token: str, *, resource: MCPResource
+    ) -> MCPIdentity | None:
+        """Return None for an inactive grant. The service checks claims and object policy.
+
+        Build a fresh request so a borrowed client's default parameters, headers and
+        cookies never accompany service credentials. Never expose an upstream body,
+        Basic secret or opaque token through an exception.
+        """
+        if not token or len(token) > 512:
+            return None
+        if not self._config.verify_tls:
+            raise AuthTransportError("MCP introspection requires TLS verification")
+
+        def unique_fields(pairs):
+            result = dict(pairs)
+            if len(result) != len(pairs):
+                raise ValueError("Duplicate introspection field")
+            return result
+
+        request = httpx.Request(
+            "POST",
+            resource.issuer + "/oauth/introspect",
+            data={"token": token},
+            headers={"User-Agent": self._config.user_agent, "Accept": "application/json"},
+            extensions={"timeout": httpx.Timeout(self._config.timeout_seconds).as_dict()},
+        )
+        try:
+            response = await self._client.send(
+                request,
+                auth=httpx.BasicAuth(resource.resource_id, resource.secret.get_secret_value()),
+                follow_redirects=False,
+            )
+            if response.status_code == 200 and len(response.content) <= 65536:
+                payload = response.json(object_pairs_hook=unique_fields)
+                if isinstance(payload, dict):
+                    if payload.get("active") is False:
+                        return None
+                    if payload.get("active") is True:
+                        return MCPIdentity.model_validate(payload)
+        except (httpx.HTTPError, ValueError, RecursionError):
+            pass
+        raise AuthTransportError("MCP introspection unavailable")
+
     # Authentication flows -----------------------------------------------------
     async def login(
         self,
@@ -316,9 +361,12 @@ class MagicAuthClient:
         access_cookie: str | None = None,
         user_agent: str | None = None,
         client_ip: str | None = None,
+        include_recent_auth: bool = False,
     ) -> ValidateSessionResponse:
         """Validate an access token. Provide ``token`` (Bearer header) or
-        ``access_cookie`` (cookie).
+        ``access_cookie`` (cookie). With ``include_recent_auth``, require
+        ``response.session["recent_auth"] is True`` before a sensitive decision.
+        Older issuers omit this optional proof.
 
         Note: the provider may return HTTP 200 with ``valid=False``; this method does
         not raise in that case — inspect ``.valid`` on the result.
@@ -332,6 +380,7 @@ class MagicAuthClient:
             "GET",
             self._config.validate_endpoint,
             model=ValidateSessionResponse,
+            params={"include_recent_auth": "true"} if include_recent_auth else None,
             headers=_request_headers(
                 bearer_token=bearer_token,
                 user_agent=user_agent,
