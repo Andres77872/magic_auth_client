@@ -327,3 +327,58 @@ For a sensitive web approval, use `validate(token=..., include_recent_auth=True)
 with the platform session. Require `valid`, the correct project and actor, and
 `(response.session or {}).get("recent_auth") is True`. A refreshed access token
 alone does not prove a recent sign-in. Older issuers omit that optional proof.
+
+### Projected client permissions
+
+Use `client.verify_mcp_token(token, resource=service, policy=policy)` for
+binding-aware resources. The policy checks expiry, exact issuer, audience,
+project, scopes, subject, role and a known versioned profile. The resource
+continues to check tool visibility and permission on the target object. Only
+the issuer supplies `identity.binding` (id, revision, profile, optional
+immutable legacy restriction key and shared-history indicator). Shared
+restrictions never establish operation ownership. An absent or unknown
+profile denies access.
+`list_mcp_bindings(resource=service)` retrieves only this audience's active
+profiles for signed-in reviews. Never use a migration reference in place of
+the OAuth client ID.
+
+```python
+from magic_auth_client import MCPPolicy, ResourceMetadata
+
+metadata = ResourceMetadata(
+    issuer=service.issuer, audience="https://reports.example/mcp", name="Reports",
+)
+policy = MCPPolicy(metadata, project="project-id", profiles=frozenset({"reader.v1"}))
+identity = await client.verify_mcp_token(token, resource=service, policy=policy)
+```
+
+`AccessDenied` distinguishes invalid authorization from insufficient permissions.
+`MCPServiceError` is an `AuthTransportError` with a safe reason. Return 503 for
+a service credential or issuer failure without prompting for user login.
+
+### Optional ASGI integration
+
+Install the `mcp` extra only on resource servers. From
+`magic_auth_client.mcp_server`, construct one `ToolServer` per route and
+return `await serve(server, request, actor)` from the existing application's
+POST handler. Handlers receive `(actor, context)` for listing and
+`(params, actor, context)` for invocation. Both must enforce local policy.
+Pass `context=ToolContext(dependencies=..., revalidate=...)` with only the
+dependencies a handler needs. Keep raw HTTP credentials at the boundary.
+A synchronous `observer` can receive one `TransportEvent` per dispatch.
+Only set `context.operation` to a trusted, validated tool name. Telemetry
+never replaces the product's transactional receipt or authorization checks.
+An application can use an in-process verifier or its own optional execution
+identity. Only an explicitly public server should set `protected=False`.
+
+Use `ResourceBoundary` or `check_origin` before reading a bearer with
+`credential(request)`. Handle `AccessDenied` with `denial(metadata, exc)`.
+Expose `metadata.document()` at `metadata.metadata_path`. The adapter
+delegates negotiation, dispatch and result types to the official stateless
+MCP server. It also enforces bounded, unambiguous JSON, correlated headers
+and notification safety. It has no listener or shared request state.
+
+For local cursors use `magic_auth_client.signing.Signer` with an independent
+key and a fixed namespace. Bind the subject, operation, version and filters
+to the cursor. The SDK never reads environment files or stores credentials.
+Run `pytest -p no:cacheprovider` with `.[dev,mcp]` for the ASGI tests.

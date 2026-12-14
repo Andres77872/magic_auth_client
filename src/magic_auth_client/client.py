@@ -7,18 +7,19 @@ the provider; it does not verify JWT signatures locally.
 
 from __future__ import annotations
 
+import json
+import math
+from collections.abc import Iterable, Mapping
 from typing import Any, TypeVar
 
 import httpx
 from pydantic import BaseModel
 
-from collections.abc import Iterable, Mapping
-
 from . import constants
 from .config import MagicAuthConfig
 from .cookies import RejectingCookieJar, isolate_provider_cookies
 from .exceptions import AuthTransportError, DelegationError, parse_error_response
-from .mcp import MCPIdentity, MCPResource
+from .mcp import MCPClientBinding, MCPIdentity, MCPPolicy, MCPResource, MCPServiceError
 from .models import (
     ActionResponse,
     BillingCatalogResponse,
@@ -225,49 +226,95 @@ class MagicAuthClient:
             parsed._http_status = response.status_code
         return parsed
 
-    async def introspect_mcp_token(
-        self, token: str, *, resource: MCPResource
-    ) -> MCPIdentity | None:
-        """Return None for an inactive grant. The service checks claims and object policy.
-
-        Build a fresh request so a borrowed client's default parameters, headers and
-        cookies never accompany service credentials. Never expose an upstream body,
-        Basic secret or opaque token through an exception.
-        """
-        if not token or len(token) > 512:
-            return None
+    async def _mcp_request(self, resource: MCPResource, endpoint: str, fields: dict[str, str]) -> dict:
+        """Use an isolated, bounded service request even with a borrowed HTTP pool."""
         if not self._config.verify_tls:
-            raise AuthTransportError("MCP introspection requires TLS verification")
+            raise MCPServiceError("tls_required")
+
+        timeout = self._config.timeout_seconds
+        if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
+            raise MCPServiceError("invalid_timeout")
 
         def unique_fields(pairs):
             result = dict(pairs)
             if len(result) != len(pairs):
-                raise ValueError("Duplicate introspection field")
+                raise ValueError
             return result
 
         request = httpx.Request(
             "POST",
-            resource.issuer + "/oauth/introspect",
-            data={"token": token},
-            headers={"User-Agent": self._config.user_agent, "Accept": "application/json"},
-            extensions={"timeout": httpx.Timeout(self._config.timeout_seconds).as_dict()},
+            resource.issuer + endpoint,
+            data=fields,
+            headers={
+                "User-Agent": self._config.user_agent,
+                "Accept": "application/json",
+                "Accept-Encoding": "identity",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+            extensions={"timeout": httpx.Timeout(timeout).as_dict()},
         )
         try:
             response = await self._client.send(
                 request,
-                auth=httpx.BasicAuth(resource.resource_id, resource.secret.get_secret_value()),
+                stream=True,
                 follow_redirects=False,
+                auth=httpx.BasicAuth(resource.resource_id, resource.secret.get_secret_value()),
             )
-            if response.status_code == 200 and len(response.content) <= 65536:
-                payload = response.json(object_pairs_hook=unique_fields)
-                if isinstance(payload, dict):
-                    if payload.get("active") is False:
-                        return None
-                    if payload.get("active") is True:
-                        return MCPIdentity.model_validate(payload)
+            try:
+                if response.status_code in (401, 403):
+                    raise MCPServiceError("invalid_resource_credentials")
+                if response.status_code == 429:
+                    raise MCPServiceError("issuer_rate_limited")
+                if response.status_code == 200:
+                    if response.headers.get("content-encoding", "identity").lower() != "identity":
+                        raise ValueError
+                    data = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        if len(data) + len(chunk) > 65536:
+                            raise ValueError
+                        data.extend(chunk)
+                    payload = json.loads(data.decode(), object_pairs_hook=unique_fields)
+                    if isinstance(payload, dict):
+                        return payload
+            finally:
+                await response.aclose()
         except (httpx.HTTPError, ValueError, RecursionError):
             pass
-        raise AuthTransportError("MCP introspection unavailable")
+        raise MCPServiceError()
+
+    async def introspect_mcp_token(
+        self, token: str, *, resource: MCPResource
+    ) -> MCPIdentity | None:
+        """Return None for an inactive grant. Preserve the original unprojected contract."""
+        if not token or len(token) > 512:
+            return None
+        payload = await self._mcp_request(resource, "/oauth/introspect", {"token": token})
+        if payload.get("active") is False:
+            return None
+        try:
+            return MCPIdentity.model_validate(payload)
+        except ValueError:
+            pass
+        raise MCPServiceError()
+
+    async def verify_mcp_token(
+        self, token: str, *, resource: MCPResource, policy: MCPPolicy
+    ) -> MCPIdentity:
+        if resource.issuer != policy.metadata.issuer:
+            raise ValueError("Mismatched MCP issuer")
+        return policy.verify(await self.introspect_mcp_token(token, resource=resource))
+
+    async def list_mcp_bindings(self, *, resource: MCPResource) -> tuple[MCPClientBinding, ...]:
+        """Read only this resource's current projected links, e.g. for a web review."""
+        payload = await self._mcp_request(resource, "/oauth/resource-bindings", {})
+        try:
+            if payload.get("resource_id") == resource.resource_id and isinstance(payload.get("bindings"), list):
+                rows = tuple(MCPClientBinding.model_validate(item) for item in payload["bindings"])
+                if len(rows) == len({b.id for b in rows}) == len({b.client_id for b in rows}):
+                    return rows
+        except ValueError:
+            pass
+        raise MCPServiceError()
 
     # Authentication flows -----------------------------------------------------
     async def login(

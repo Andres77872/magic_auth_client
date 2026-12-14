@@ -25,7 +25,16 @@ from .exceptions import (
     MagicAuthError,
     parse_error_response,
 )
-from .mcp import MCPIdentity, MCPResource
+from .mcp import (
+    AccessDenied,
+    MCPBinding,
+    MCPClientBinding,
+    MCPIdentity,
+    MCPPolicy,
+    MCPResource,
+    MCPServiceError,
+    ResourceMetadata,
+)
 from .models import (
     ActionResponse,
     ApiKeyInfo,
@@ -60,6 +69,7 @@ from .models import (
     ProjectInfo,
     RegisterResponse,
     RemoveEmailResponse,
+    SessionPlan,
     SetPrimaryEmailResponse,
     SwitchProjectResponse,
     TemplateEmailResponse,
@@ -69,13 +79,18 @@ from .models import (
     UserProfileResponse,
     ValidateApiKeyResponse,
     ValidateSessionResponse,
-    SessionPlan,
 )
 
 __all__ = [
     "__version__",
     # client + config
+    "AccessDenied",
+    "MCPBinding",
+    "MCPClientBinding",
     "MCPIdentity",
+    "MCPPolicy",
+    "MCPServiceError",
+    "ResourceMetadata",
     "MCPResource",
     "MagicAuthClient",
     "MagicAuthConfig",
