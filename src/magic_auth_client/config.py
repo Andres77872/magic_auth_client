@@ -7,12 +7,40 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from . import constants
+from .mcp import https_origin
+
+_LOCAL_NETWORKS = tuple(map(ipaddress.ip_network, (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "fc00::/7", "::1/128",
+)))
+
+
+def _check_local_origin(value: str) -> None:
+    """Require a direct local provider origin, never an arbitrary HTTP destination."""
+    origin = value.removesuffix("/")
+    parsed = urlsplit(origin)
+    host = parsed.hostname
+    authority = f"[{host}]" if host and ":" in host else host
+    if parsed.port is not None:
+        authority = f"{authority}:{parsed.port}"
+    if (parsed.scheme not in {"http", "https"} or not host or "%" in host or parsed.port == 0
+            or origin.lower() != f"{parsed.scheme}://{authority}"):
+        raise ValueError("Expected a local auth service origin")
+    if host in {"localhost", "host.docker.internal"}:
+        return
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        raise ValueError("Expected a local auth service address") from None
+    if not any(address in network for network in _LOCAL_NETWORKS):
+        raise ValueError("Expected a local auth service address")
+
 
 _TRUTHY = {"1", "true", "yes", "on"}
 _FALSY = {"0", "false", "no", "off"}
@@ -98,6 +126,14 @@ class MagicAuthConfig:
     # `project_hash` (mirrors api.magic_llm's EXPECTED_PROJECT_HASH == PROJECT_HASH).
     delegation_enabled: bool = False
     delegation_trusted_clients: dict[str, frozenset[str]] = field(default_factory=dict)
+
+    # Pin the public issuer whose private service calls share this provider's base URL.
+    local_mcp_issuer: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.local_mcp_issuer is not None:
+            https_origin(self.local_mcp_issuer)
+            _check_local_origin(self.base_url)
 
     # URL resolution -----------------------------------------------------------
     def _resolve(self, override: str | None, path: str) -> str:

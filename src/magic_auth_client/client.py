@@ -11,6 +11,7 @@ import json
 import math
 from collections.abc import Iterable, Mapping
 from typing import Any, TypeVar
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel
@@ -121,7 +122,10 @@ class MagicAuthClient:
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
         self._config = config if config is not None else MagicAuthConfig.from_env()
+        local_mcp = self._config.local_mcp_issuer is not None
         if http_client is not None:
+            if local_mcp and http_client.trust_env:
+                raise ValueError("Local MCP requires an auth client with trust_env=False")
             isolate_provider_cookies(http_client)
             self._client = http_client
             self._owns_client = False
@@ -129,6 +133,7 @@ class MagicAuthClient:
             self._client = httpx.AsyncClient(
                 timeout=self._config.timeout_seconds,
                 verify=self._config.verify_tls,
+                trust_env=not local_mcp,
                 cookies=RejectingCookieJar(),
             )
             self._owns_client = True
@@ -228,9 +233,6 @@ class MagicAuthClient:
 
     async def _mcp_request(self, resource: MCPResource, endpoint: str, fields: dict[str, str]) -> dict:
         """Use an isolated, bounded service request even with a borrowed HTTP pool."""
-        if not self._config.verify_tls:
-            raise MCPServiceError("tls_required")
-
         timeout = self._config.timeout_seconds
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
             raise MCPServiceError("invalid_timeout")
@@ -241,11 +243,22 @@ class MagicAuthClient:
                 raise ValueError
             return result
 
+        # The service connection can be local while the OAuth identity stays public.
+        # Never let the incoming request choose either the destination or the Host.
+        origin = resource.issuer
+        if self._config.local_mcp_issuer is not None:
+            if resource.issuer != self._config.local_mcp_issuer:
+                raise MCPServiceError("issuer_mismatch")
+            origin = self._config.base_url.rstrip("/")
+        if not self._config.verify_tls and urlsplit(origin).scheme == "https":
+            raise MCPServiceError("tls_required")
+
         request = httpx.Request(
             "POST",
-            resource.issuer + endpoint,
+            origin + endpoint,
             data=fields,
             headers={
+                "Host": urlsplit(resource.issuer).netloc,
                 "User-Agent": self._config.user_agent,
                 "Accept": "application/json",
                 "Accept-Encoding": "identity",

@@ -309,13 +309,13 @@ pip install -e ".[dev]"
 pytest -p no:cacheprovider
 ```
 
-Tests run fully offline using `httpx.MockTransport` — no live auth service needed.
+Tests use `httpx.MockTransport` and an ephemeral loopback HTTP listener. They run offline.
 
 ## MCP resource servers
 
 Pass a backend-only `MCPResource(issuer=..., resource_id=..., secret=...)` to
 `await client.introspect_mcp_token(token, resource=service)`. The client sends
-the opaque token to the registered HTTPS issuer's `/oauth/introspect` endpoint
+the opaque token to the configured service at `/oauth/introspect`
 with the service's Basic credentials. It returns `None` for an inactive token,
 an `MCPIdentity` for an active token, and raises `AuthTransportError` for a
 failed service exchange. Deny access on failure. Check issuer, exact audience,
@@ -355,6 +355,39 @@ identity = await client.verify_mcp_token(token, resource=service, policy=policy)
 `AccessDenied` distinguishes invalid authorization from insufficient permissions.
 `MCPServiceError` is an `AuthTransportError` with a safe reason. Return 503 for
 a service credential or issuer failure without prompting for user login.
+
+### Share the local provider connection
+
+For a product on the same protected network as its auth provider, use the
+existing backend HTTP service origin as `base_url` and set `local_mcp_issuer`
+to the exact registered public HTTPS issuer. Both are existing product
+settings. An application with a shared `httpx.AsyncClient` should pass that
+same client with `trust_env=False`. The application owns its lifetime.
+
+```python
+from magic_auth_client import MagicAuthClient, MagicAuthConfig
+
+config = MagicAuthConfig(base_url=auth_service_url, local_mcp_issuer=service.issuer)
+async with MagicAuthClient(config, http_client=auth_pool) as client:
+    identity = await client.verify_mcp_token(token, resource=service, policy=policy)
+```
+
+The SDK sends `/oauth/introspect` and `/oauth/resource-bindings` to the same
+local service and pool as session validation. It sets the HTTP Host header
+from the registered issuer for those two calls only. Session headers, cookies
+and service credentials stay separate. The issuer and audience used to
+validate tokens and the public discovery, login and renewal endpoints do
+not change. Connections are reused, authorization decisions are checked per
+request, and a failure does not trigger a redirect or public retry.
+
+Use a service origin without a path, query or user credentials. Local mode
+accepts loopback, RFC 1918, unique local IPv6, `localhost` and
+`host.docker.internal`. Plain HTTP transmits the bearer token and service
+credentials without encryption. The deployment must protect this internal
+link. A private IP alone provides no transport protection. See
+[RFC 7662 sections 2 and 4](https://www.rfc-editor.org/rfc/rfc7662#section-2).
+Clients without `local_mcp_issuer` keep the original verified HTTPS issuer
+transport.
 
 ### Optional ASGI integration
 
