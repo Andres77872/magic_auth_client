@@ -378,6 +378,13 @@ delegates negotiation, dispatch and result types to the official stateless
 MCP server. It also enforces bounded, unambiguous JSON, correlated headers
 and notification safety. It has no listener or shared request state.
 
+`ResourceBoundary` removes query strings from Uvicorn access records for
+its resource, metadata and browser review paths. Use `redact_paths` for
+other route prefixes in the same app that need the same log policy without
+changing their CORS behavior. A standalone OAuth issuer can install
+`magic_auth_client.mcp.ProtocolAccessLogFilter(frozenset(paths)).install()`
+without importing the ASGI extra. Configure upstream access logs separately.
+
 For local cursors use `magic_auth_client.signing.Signer` with an independent
 key and a fixed namespace. Bind the subject, operation, version and filters
 to the cursor. The SDK never reads environment files or stores credentials.

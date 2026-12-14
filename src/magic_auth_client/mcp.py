@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from collections.abc import Callable
@@ -12,6 +13,33 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 from .exceptions import AuthTransportError
+
+
+@dataclass(frozen=True)
+class ProtocolAccessLogFilter:
+    """Omit query strings from Uvicorn logs on designated protocol paths only.
+
+    Configure this before handling a request. An invalid credential or an
+    unrecognized parameter must not appear in a rejection or redirect log.
+    """
+
+    paths: frozenset[str]
+    subtrees: frozenset[str] = frozenset()
+
+    def install(self) -> None:
+        # Filters compare by value, so repeated app construction is idempotent.
+        logging.getLogger("uvicorn.access").addFilter(self)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+            path, query, _ = args[2].partition("?")
+            if query and (
+                path.rstrip("/") in self.paths
+                or any(path == root or path.startswith(root + "/") for root in self.subtrees)
+            ):
+                record.args = (*args[:2], path, *args[3:])
+        return True
 
 
 def https_origin(value: str) -> str:

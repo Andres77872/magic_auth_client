@@ -12,7 +12,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import get_route_path
 
-from ..mcp import AccessDenied, ResourceMetadata, https_origin
+from ..mcp import AccessDenied, ProtocolAccessLogFilter, ResourceMetadata, https_origin
 
 NO_STORE = {"Cache-Control": "no-store"}
 PROTOCOL_HEADERS = ("mcp-method", "mcp-name", "mcp-protocol-version")
@@ -68,11 +68,16 @@ class ResourceBoundary(CORSMiddleware):
     Credentialed browser review routes are deliberately separate from the MCP.
     """
 
-    def __init__(self, app, *, resource_path: str, resolve: Callable, review_paths=(), **cors_options):
+    def __init__(
+        self, app, *, resource_path: str, resolve: Callable, review_paths=(), redact_paths=(), **cors_options
+    ):
         super().__init__(app, **cors_options)
         self.paths = (resource_path, "/.well-known/oauth-protected-resource" + resource_path)
         self.resolve = resolve
-        self.review_paths = review_paths
+        self.review_paths = tuple(review_paths)
+        ProtocolAccessLogFilter(
+            frozenset(self.paths), frozenset((*self.review_paths, *redact_paths))
+        ).install()
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":

@@ -1,4 +1,5 @@
 import importlib.util
+import logging
 import subprocess
 import sys
 
@@ -14,6 +15,7 @@ from magic_auth_client import (
     MCPServiceError,
     ResourceMetadata,
 )
+from magic_auth_client.mcp import ProtocolAccessLogFilter
 from magic_auth_client.signing import Signer
 
 META = ResourceMetadata("https://issuer.example", "https://service.example/a/mcp")
@@ -32,6 +34,25 @@ ACTIVE = dict(
     user_type="operator",
     binding=LINK,
 )
+
+
+@pytest.mark.parametrize("path,redact", [
+    ("/oauth/authorize", True),
+    ("/oauth/authorize/", True),
+    ("/oauth/authorize-other", False),
+    ("/approvals", True),
+    ("/approvals/pending", True),
+    ("/approvals-old/pending", False),
+    ("/unrelated", False),
+])
+def test_access_log_redaction_preserves_other_routes_and_status(path, redact):
+    guard = ProtocolAccessLogFilter(frozenset({"/oauth/authorize"}), frozenset({"/approvals"}))
+    target = path + "?code=example&state=private"
+    args = ("address", "GET", target, "1.1", 400)
+    record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, "%s %s %s %s %s", args, None)
+    assert guard.filter(record)
+    assert record.args == ("address", "GET", path if redact else target, "1.1", 400)
+    assert guard.filter(logging.LogRecord("other", logging.INFO, "", 0, "message", (), None))
 
 
 def test_import_is_lightweight():

@@ -1,6 +1,7 @@
 """Conformance tests for one or more resources in a single process."""
 
 import asyncio
+import logging
 
 import httpx
 import pytest
@@ -70,6 +71,23 @@ async def client():
         )
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=API.origin) as http:
         yield http, log
+
+
+def test_each_resource_registers_one_redaction_policy_including_denials(monkeypatch):
+    logger = logging.getLogger("uvicorn.access")
+    monkeypatch.setattr(logger, "filters", [])
+    for _ in range(2):
+        ResourceBoundary(
+            Starlette(), resource_path=API.path, resolve=lambda scope: None,
+            review_paths=("/review",), redact_paths=("/public",),
+        )
+    assert len(logger.filters) == 1
+    for path in (API.path, API.metadata_path, "/review/id", "/public"):
+        args = ("ip", "POST", path + "?access_token=example", "1.1", 400)
+        record = logger.makeRecord(logger.name, logging.INFO, "", 0, "%s %s %s %s %s", args, None)
+        assert logger.filter(record)
+        assert record.args[2] == path
+        assert "example" not in record.getMessage()
 
 
 async def test_two_resources_are_isolated_even_on_concurrent_calls(client):
@@ -218,3 +236,98 @@ async def test_context_is_explicit_and_telemetry_cannot_retry_an_effect(caplog):
     for sensitive in ["sensitive-token", "reader", "sensitive failure", "untrusted-secret-name"]:
         assert sensitive not in repr(events)
     assert "sensitive failure" not in caplog.text
+
+
+# Regression matrix shared by the resource adapters. The application chooses
+# whether to expose GET streams and how to deny unavailable internal tools.
+@pytest.mark.parametrize("case,method,status,error", [
+    ("full", "initialize", 200, None),
+    ("minimal", "initialize", 200, None),
+    ("older", "initialize", 200, None),
+    ("notify", "notifications/initialized", 202, None),
+    ("listing", "tools/list", 200, None),
+    ("ping", "ping", 200, None),
+    ("unknown", "diagnostics/unknown", 200, -32601),
+    ("cursor", "tools/list", 400, -32602),
+    ("get", "tools/list", 405, None),
+])
+async def test_handshake_matrix(client, case, method, status, error):
+    http, log = client
+    headers = dict(AUTH)
+    version = "2024-11-05" if case == "older" else "2025-11-25"
+    params = {}
+    if method == "initialize":
+        params["protocolVersion"] = version
+        if case != "minimal":
+            params.update(clientInfo={"name": "client", "version": "1"}, capabilities={})
+    else:
+        headers["MCP-Protocol-Version"] = version
+    if case == "cursor":
+        params["cursor"] = "page"
+    body = {**BASE, "method": method, "params": params}
+    if case == "notify":
+        del body["id"]
+    response = await http.request("GET" if case == "get" else "POST", API.path, json=body, headers=headers)
+    assert response.status_code == status and not log
+    if error is not None:
+        assert response.json()["error"]["code"] == error
+    elif status == 200:
+        result = response.json()["result"]
+        assert "resultType" not in result
+        if method == "initialize":
+            assert result["protocolVersion"] == version
+
+
+@pytest.mark.parametrize("case,method,status,error", [
+    ("discover", "server/discover", 200, None),
+    ("ping", "ping", 404, -32601),
+    ("listing", "tools/list", 200, None),
+    ("cursor", "tools/list", 400, -32602),
+    ("no-info", "tools/list", 200, None),
+    ("no-capabilities", "tools/list", 400, -32602),
+    ("unknown", "diagnostics/unknown", 404, -32601),
+    ("mismatch", "tools/list", 400, -32020),
+    ("version", "tools/list", 400, -32022),
+    ("unexpected-name", "tools/list", 400, -32020),
+    ("accept", "tools/list", 406, -32600),
+    ("media-type", "tools/list", 415, -32600),
+    ("hidden", "tools/call", 200, -32602),
+    ("encoded", "tools/call", 200, -32602),
+    ("notify", "tools/list", 202, None),
+    ("missing-method", "tools/list", 400, -32020),
+])
+async def test_stateless_matrix(client, case, method, status, error):
+    http, log = client
+    version = "2099-01-01" if case == "version" else VERSION
+    meta = {**META, "io.modelcontextprotocol/protocolVersion": version}
+    if case != "no-info":
+        meta["io.modelcontextprotocol/clientInfo"] = {"name": "client", "version": "1"}
+    if case == "no-capabilities":
+        del meta["io.modelcontextprotocol/clientCapabilities"]
+    params = {"_meta": meta}
+    headers = {**AUTH, "mcp-protocol-version": version, "mcp-method": method}
+    if case == "cursor":
+        params["cursor"] = "page"
+    if method == "tools/call":
+        params.update(name="hidden", arguments={})
+        headers["mcp-name"] = "=?base64?aGlkZGVu?=" if case == "encoded" else "hidden"
+    headers.update({
+        "mismatch": {"mcp-method": "initialize"}, "unexpected-name": {"mcp-name": "extra"},
+        "accept": {"accept": "text/plain"}, "media-type": {"content-type": "text/plain"},
+    }.get(case, {}))
+    if case == "missing-method":
+        del headers["mcp-method"]
+    body = {**BASE, "method": method, "params": params}
+    if case == "notify":
+        del body["id"]
+    response = await http.post(API.path, json=body, headers=headers)
+    assert response.status_code == status and not log
+    assert response.headers["cache-control"] == "no-store"
+    if error is not None:
+        detail = response.json()["error"]
+        assert detail["code"] == error
+        if case == "version":
+            assert set(detail["data"]) == {"requested", "supported"}
+    elif status == 200:
+        result = response.json()["result"]
+        assert result["cacheScope"] == "private" and result["ttlMs"] == 0
