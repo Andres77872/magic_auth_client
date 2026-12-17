@@ -278,6 +278,14 @@ class MagicAuthConfig:
         return self._resolve(None, constants.PATH_INTERNAL_EMAIL_SEND_TEMPLATE)
 
     @property
+    def internal_email_receipt_endpoint(self) -> str:
+        return self._resolve(None, constants.PATH_INTERNAL_EMAIL_RECEIPT)
+
+    @property
+    def internal_email_status_batch_endpoint(self) -> str:
+        return self._resolve(None, constants.PATH_INTERNAL_EMAIL_STATUS_BATCH)
+
+    @property
     def internal_email_message_status_endpoint(self) -> str:
         return self._resolve(None, constants.PATH_INTERNAL_EMAIL_MESSAGE_STATUS)
 

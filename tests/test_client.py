@@ -310,6 +310,27 @@ def _accepted(_request: httpx.Request) -> httpx.Response:
     return httpx.Response(202, json={"success": True, "message": "If the request can be processed, it has been accepted."})
 
 
+@pytest.mark.parametrize(("method", "args"), [
+    ("forgot_password", ("x",)), ("verify_email", ("id.secret",)), ("reset_password", ("id.secret", "pw")),
+])
+async def test_public_email_acceptance_is_explicit_and_keeps_http_status(method, args, make_client, recorder):
+    from pydantic import ValidationError
+    from magic_auth_client import AuthTransportError, PublicEmailAcceptance
+
+    rec = recorder(_accepted)
+    accepted = await getattr(make_client(rec), method)(*args)
+    assert isinstance(accepted, PublicEmailAcceptance) and accepted.http_status == 202
+    assert accepted.success and "http_status" not in accepted.model_dump()
+    for body in ({}, {"success": False}, {"success": 1}, {"success": "true"}, {"success": True, "extra": 1}):
+        bad = recorder(lambda _: httpx.Response(202, json=body))
+        with pytest.raises(ValidationError):
+            await getattr(make_client(bad), method)(*args)
+    for response in (httpx.Response(202, content=b"!"), httpx.Response(200, json={"success": True})):
+        bad = recorder(lambda _: response)
+        with pytest.raises(AuthTransportError):
+            await getattr(make_client(bad), method)(*args)
+
+
 async def test_forgot_password_form_no_auth(make_client, recorder):
     rec = recorder(_accepted)
     client = make_client(rec)

@@ -6,6 +6,7 @@ import json
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from magic_auth_client import (
     AuthForbiddenError,
@@ -89,16 +90,16 @@ async def test_send_template_email_sends_json(make_client, recorder):
                 "accepted": True,
                 "email_message_id": "msg-1",
                 "lifecycle_status": "template_email_enqueued",
-                "template_code": "email_credit_grant_notification",
+                "template_code": "delivery_operation",
             },
         )
     )
     client = make_client(rec)
     resp = await client.send_template_email(
         "a@example.test",
-        "email_credit_grant_notification",
+        "delivery_operation",
         bearer_token="root-token",
-        variables={"credits": "100"},
+        variables={"status_summary": "Update"},
         provider_idempotency_key="grant-7",
         priority=4,
     )
@@ -109,11 +110,21 @@ async def test_send_template_email_sends_json(make_client, recorder):
     assert rec.last.url.path == "/internal/email/send-template"
     assert body(rec.last) == {
         "recipient_email": "a@example.test",
-        "template_code": "email_credit_grant_notification",
-        "variables": {"credits": "100"},
+        "template_code": "delivery_operation",
+        "variables": {"status_summary": "Update"},
         "provider_idempotency_key": "grant-7",
         "priority": 4,
     }
+
+
+async def test_grant_cannot_fall_back_to_legacy_transport_keys(make_client, recorder):
+    client = make_client(recorder(lambda request: pytest.fail("Attempted unkeyed grant delivery")))
+    for provider_key in (None, "legacy"):
+        with pytest.raises(ValueError, match="recoverable"):
+            await client.send_template_email(
+                "a@example.test", "email_credit_grant_notification",
+                bearer_token="root", provider_idempotency_key=provider_key,
+            )
 
 
 async def test_send_template_email_omits_unset_optionals(make_client, recorder):
@@ -123,6 +134,60 @@ async def test_send_template_email_omits_unset_optionals(make_client, recorder):
     await client.send_template_email("a@example.test", "welcome", bearer_token="root-token")
 
     assert body(rec.last) == {"recipient_email": "a@example.test", "template_code": "welcome"}
+
+
+async def test_internal_receipt_has_same_key_and_no_secondary_credentials(make_client, recorder):
+    reply = {"accepted": True, "email_message_id": "em-1", "lifecycle_status": "template_email_enqueued",
+             "template_code": "delivery_operation"}
+    rec = recorder(lambda req: httpx.Response(200 if req.url.path.endswith("/lookup") else 202, json=reply))
+    client = make_client(rec)
+    key = "v1.1777777777." + "a" * 32
+    first = await client.send_template_email("a@example.test", "delivery_operation", bearer_token="root",
+                                             idempotency_key=key, notice_generation=1)
+    assert first.http_status == 202 and rec.last.headers["idempotency-key"] == key
+    assert body(rec.last)["notice_generation"] == 1 and "provider_idempotency_key" not in body(rec.last)
+    second = await client.lookup_email_receipt(key, bearer_token="root")
+    assert second.http_status == 200 and second.email_message_id == first.email_message_id
+    assert rec.last.url.path == "/internal/email/receipts/lookup" and not rec.last.content
+    assert rec.last.headers["idempotency-key"] == key and rec.last.headers["authorization"] == "Bearer root"
+    assert "cookie" not in rec.last.headers
+    with pytest.raises(ValueError):
+        await client.send_template_email("a@example.test", "delivery_operation", bearer_token="root",
+                                         idempotency_key=key, provider_idempotency_key="other")
+
+
+@pytest.mark.parametrize("delta", [
+    {"accepted": False}, {"accepted": 1}, {"email_message_id": None},
+    {"template_code": ""}, {"lifecycle_status": "queued"}, {"extra": "not allowed"},
+])
+async def test_closed_receipt_rejects_unconfirmed_or_ambiguous_response(make_client, recorder, delta):
+    reply = {"accepted": True, "email_message_id": "em-1", "lifecycle_status": "template_email_enqueued",
+             "template_code": "delivery_operation", **delta}
+    rec = recorder(lambda req: httpx.Response(200, json=reply))
+    with pytest.raises(ValidationError):
+        await make_client(rec).lookup_email_receipt("op", bearer_token="root")
+
+
+async def test_credit_projection_is_bounded_redacted_and_accepts_valid_peers(make_client, recorder):
+    row = dict(email_message_id="em-ok", template_code="email_credit_grant_notification",
+               purpose="delivery_operation", status="processing", revision=2, uncertain=True)
+    wire = {"items": [row, {**row, "revision": True, "email_message_id": "em-fail",
+                            "provider": "private-name"}, None, {**row, "status": "future"}]}
+    rec = recorder(lambda r: httpx.Response(200, json=wire))
+    client = make_client(rec)
+    for bad in ([], ["id", "id"], "id", range(3), [str(i) for i in range(201)]):
+        with pytest.raises(ValueError):
+            await client.get_credit_email_statuses(bad, bearer_token="root")
+    ids = [f"em-{i}" for i in range(198)] + ["em-ok", "em-fail"]
+    reply = await client.get_credit_email_statuses(ids, bearer_token="root")
+    assert rec.last.url.path == "/internal/email/message-status/batch"
+    assert body(rec.last) == {"email_message_ids": ids}
+    assert rec.last.headers["authorization"] == "Bearer root"
+    assert reply.http_status == 200
+    assert reply.model_dump(exclude_unset=True) == {"items": [
+        row, {"email_message_id": "em-fail", "invalid": True},
+        {"email_message_id": None, "invalid": True}, {"email_message_id": "em-ok", "invalid": True},
+    ]}
 
 
 async def test_get_email_message_status_keeps_null_fields(make_client, recorder):

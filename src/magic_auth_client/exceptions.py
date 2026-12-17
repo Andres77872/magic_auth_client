@@ -160,11 +160,13 @@ def _parse_retry_after_seconds(value: Any) -> int | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
-        return value if value >= 0 else None
+        return value if 0 <= value <= 2147483647 else None
     if isinstance(value, str):
         stripped = value.strip()
-        if stripped.isascii() and stripped.isdecimal():
-            return int(stripped)
+        # Keep a bounded whole-second delay representable by consumers and avoid
+        # parsing arbitrarily large integers from an error header.
+        if stripped.isascii() and stripped.isdecimal() and len(stripped) <= 10:
+            return _parse_retry_after_seconds(int(stripped))
     return None
 
 
@@ -185,7 +187,7 @@ def parse_error_response(response: httpx.Response) -> AuthApiError:
 
     if isinstance(body, dict) and body.get("status") == "error" and isinstance(body.get("error"), dict):
         err = body["error"]
-        error_code = err.get("code")
+        error_code = err.get("code") if isinstance(err.get("code"), str) else None
         error_name = ERROR_CODE_NAMES.get(error_code) if error_code else None
         category = err.get("category")
         message = err.get("message") or message

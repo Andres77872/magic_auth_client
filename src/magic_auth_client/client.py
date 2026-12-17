@@ -23,6 +23,7 @@ from .exceptions import AuthTransportError, DelegationError, parse_error_respons
 from .mcp import MCPClientBinding, MCPIdentity, MCPPolicy, MCPResource, MCPServiceError
 from .models import (
     ActionResponse,
+    PublicEmailAcceptance,
     BillingCatalogResponse,
     BillingCheckoutResponse,
     BillingPortalResponse,
@@ -34,6 +35,7 @@ from .models import (
     DelegatedSession,
     EmailIdentityResponse,
     EmailListResponse,
+    CreditEmailStatusBatch,
     EmailMessageStatusResponse,
     LoginResponse,
     LogoutResponse,
@@ -49,6 +51,7 @@ from .models import (
     RemoveEmailResponse,
     SetPrimaryEmailResponse,
     SwitchProjectResponse,
+    InternalEmailReceipt,
     TemplateEmailResponse,
     UserProfileResponse,
     ValidateApiKeyResponse,
@@ -227,6 +230,8 @@ class MagicAuthClient:
         # Existing consumers use that distinction to fail closed without
         # treating a malformed 200 as provider unavailability.
         parsed = model.model_validate(payload)
+        if isinstance(parsed, PublicEmailAcceptance) and response.status_code != 202:
+            raise AuthTransportError("Unexpected public email response", cause=ValueError("Expected HTTP 202"))
         if isinstance(parsed, _HttpStatusMixin):
             parsed._http_status = response.status_code
         return parsed
@@ -1028,7 +1033,7 @@ class MagicAuthClient:
         public_base_url: str | None = None,
         idempotency_key: str | None = None,
         client_ip: str | None = None,
-    ) -> ActionResponse:
+    ) -> PublicEmailAcceptance:
         """Request a password-reset email by email or username.
 
         Unauthenticated. The provider responds with a generic accepted body
@@ -1042,7 +1047,7 @@ class MagicAuthClient:
         return await self._request(
             "POST",
             self._config.password_forgot_endpoint,
-            model=ActionResponse,
+            model=PublicEmailAcceptance,
             data={"email_or_username": email_or_username},
             headers=_request_headers(
                 user_agent=user_agent,
@@ -1059,7 +1064,7 @@ class MagicAuthClient:
         *,
         user_agent: str | None = None,
         client_ip: str | None = None,
-    ) -> ActionResponse:
+    ) -> PublicEmailAcceptance:
         """Consume a password-reset link token and set a new password.
 
         Unauthenticated; ``token`` is the ``lookup_id.secret`` value from the
@@ -1071,7 +1076,7 @@ class MagicAuthClient:
         return await self._request(
             "POST",
             self._config.password_reset_endpoint,
-            model=ActionResponse,
+            model=PublicEmailAcceptance,
             data={"token": token, "new_password": new_password},
             headers=_request_headers(user_agent=user_agent, client_ip=client_ip),
         )
@@ -1112,7 +1117,7 @@ class MagicAuthClient:
         *,
         user_agent: str | None = None,
         client_ip: str | None = None,
-    ) -> ActionResponse:
+    ) -> PublicEmailAcceptance:
         """Consume an email-activation link token.
 
         Unauthenticated; ``token`` is the ``lookup_id.secret`` value from the
@@ -1123,7 +1128,7 @@ class MagicAuthClient:
         return await self._request(
             "POST",
             self._config.email_verify_endpoint,
-            model=ActionResponse,
+            model=PublicEmailAcceptance,
             data={"token": token},
             headers=_request_headers(user_agent=user_agent, client_ip=client_ip),
         )
@@ -1405,32 +1410,86 @@ class MagicAuthClient:
         bearer_token: str,
         variables: Mapping[str, Any] | None = None,
         provider_idempotency_key: str | None = None,
+        idempotency_key: str | None = None,
+        notice_generation: int | None = None,
         priority: int | None = None,
         user_agent: str | None = None,
         client_ip: str | None = None,
     ) -> TemplateEmailResponse:
         """Queue a known transactional template to one recipient (root Bearer).
 
-        ``provider_idempotency_key`` (<= 128 chars) de-duplicates the enqueue;
-        ``priority`` is 0-9 (provider default 4). An unknown or disabled template
-        raises an :class:`AuthApiError`.
+        Use ``idempotency_key`` to recover the same admission across transport
+        changes. A credit grant requires it. Other legacy callers may still
+        select a provider key when they omit the operation key.
         """
+        if template_code.strip().lower() == "email_credit_grant_notification" and not idempotency_key:
+            raise ValueError("Credit grant delivery requires a recoverable operation key")
+        if idempotency_key is not None and (not idempotency_key or provider_idempotency_key is not None):
+            raise ValueError("Expected one internal operation key without a transport key")
         return await self._request(
             "POST",
             self._config.internal_email_send_template_endpoint,
-            model=TemplateEmailResponse,
+            model=InternalEmailReceipt if idempotency_key is not None else TemplateEmailResponse,
             json={
                 "recipient_email": recipient_email,
                 "template_code": template_code,
                 "variables": dict(variables) if variables is not None else None,
                 "provider_idempotency_key": provider_idempotency_key,
+                "notice_generation": notice_generation,
                 "priority": priority,
             },
             headers=_request_headers(
+                idempotency_key=idempotency_key,
                 bearer_token=bearer_token,
                 user_agent=user_agent,
                 client_ip=client_ip,
             ),
+        )
+
+    async def lookup_email_receipt(
+        self,
+        idempotency_key: str,
+        *,
+        bearer_token: str,
+        user_agent: str | None = None,
+        client_ip: str | None = None,
+    ) -> InternalEmailReceipt:
+        """Recover one internal admission. This call never enqueues a message."""
+        if not idempotency_key:
+            raise ValueError("Missing internal operation key")
+        return await self._request(
+            "POST", self._config.internal_email_receipt_endpoint,
+            model=InternalEmailReceipt,
+            headers=_request_headers(
+                idempotency_key=idempotency_key, bearer_token=bearer_token,
+                user_agent=user_agent, client_ip=client_ip,
+            ),
+        )
+
+    async def get_credit_email_statuses(
+        self,
+        email_message_ids: Iterable[str],
+        *,
+        bearer_token: str,
+        user_agent: str | None = None,
+        client_ip: str | None = None,
+    ) -> CreditEmailStatusBatch:
+        """One bounded lookup. Invalid elements carry only their disputed identity."""
+        from .constants import CREDIT_NOTICE_BATCH_LIMIT
+
+        if isinstance(email_message_ids, (str, bytes)):
+            raise ValueError("Expected a list of message IDs")
+        ids: list[str] = []
+        for mid in email_message_ids:
+            if len(ids) >= CREDIT_NOTICE_BATCH_LIMIT or not isinstance(mid, str) or not 1 <= len(mid) <= 64:
+                raise ValueError("Invalid credit notice batch")
+            ids.append(mid)
+        if not ids or len(set(ids)) != len(ids):
+            raise ValueError("Expected distinct credit notice IDs")
+        return await self._request(
+            "POST", self._config.internal_email_status_batch_endpoint, model=CreditEmailStatusBatch,
+            json={"email_message_ids": ids},
+            headers=_request_headers(bearer_token=bearer_token, user_agent=user_agent, client_ip=client_ip),
         )
 
     async def get_email_message_status(

@@ -109,7 +109,7 @@ All methods are `async` and return a typed pydantic model.
 | `switch_project(access_token, project_hash, *, refresh_token=None)` | `POST /auth/switch-project` | Bearer header + form body |
 | `check_availability(*, username=None, email=None)` | `POST /auth/check-availability` | |
 | `get_profile(token)` | `GET /users/profile` | |
-| `forgot_password(email_or_username, *, idempotency_key=None)` | `POST /auth/password/forgot` | no auth; optional `Idempotency-Key`; generic 202 (no enumeration) |
+| `forgot_password(email_or_username, *, idempotency_key=None)` | `POST /auth/password/forgot` | Public request. Optional `Idempotency-Key`. A receipt does not confirm an account or delivery. |
 | `reset_password(token, new_password)` | `POST /auth/password/reset` | no auth; weak password raises `WEAK_PASSWORD`; revokes all sessions, mints none |
 | `change_password(token, current_password, new_password)` | `POST /auth/password/change` | Bearer; wrong current → `INVALID_CREDENTIALS`; preserves current session |
 | `verify_email(token)` | `POST /auth/email/verify` | no auth; generic 202; revokes sessions on success |
@@ -147,9 +147,16 @@ them with different 2xx codes that carry meaning (e.g. checkout: `202` created v
 | `get_patreon_link_status(token)` | `GET /auth/patreon/link/status` | user Bearer |
 | `unlink_patreon(token, *, explicit_user_intent=False, confirm_unlink=False)` | `DELETE /auth/patreon/link` | user Bearer; never revokes sessions; needs recent reauth |
 | `resolve_email_identity(email, *, bearer_token)` | `POST /internal/email/resolve-identity` | **root** user's Bearer; is this an activated address of an account? |
-| `send_template_email(recipient_email, template_code, *, bearer_token, variables=None, provider_idempotency_key=None, priority=None)` | `POST /internal/email/send-template` | **root** user's Bearer; queues a known transactional template |
+| `send_template_email(recipient_email, template_code, *, bearer_token, variables=None, idempotency_key=None, notice_generation=None, provider_idempotency_key=None, priority=None)` | `POST /internal/email/send-template` | **root** user's Bearer; queues a known transactional template |
+| `lookup_email_receipt(idempotency_key, *, bearer_token)` | `POST /internal/email/receipts/lookup` | Read an existing root-scoped receipt without enqueueing. Use `v1.<Unix seconds>.<32 lowercase random hex characters>` for a recoverable operation. |
+| `get_credit_email_statuses(email_message_ids, *, bearer_token)` | `POST /internal/email/message-status/batch` | Read up to 200 distinct credit notices with the root Bearer. Match by ID and revision. Invalid items keep only a disputed ID and `invalid=true`. |
 | `get_email_message_status(email_message_id, *, bearer_token)` | `POST /internal/email/message-status` | **root** user's Bearer; redacted delivery state; unknown id → `AuthNotFoundError` |
 | `ping()` | `GET /system/ping` | no credential; raises like any call when the provider is down, so a health check can treat any exception as unhealthy |
+
+Forgot, reset and verify return `PublicEmailAcceptance`. They require HTTP 202 and
+an explicit Boolean `success=true`. The response cannot attest a password change,
+activation or session loss. Check the current login separately and respect public
+rate limits. An invalid acknowledgement must never trigger an automatic replay.
 
 Patreon is an **entitlement source, never a login provider**: the link routes act on
 the already-authenticated user and mint no session. The internal email bodies carry no
@@ -167,7 +174,10 @@ value as `TokenPair.remember_me`.
 
 Action-only password/email methods return the public `ActionResponse` model. For email
 enqueue operations, reuse a stable `idempotency_key` when retrying the same logical
-request; the client forwards it as `Idempotency-Key`.
+request. The client forwards it as `Idempotency-Key`. Credit notifications require
+a recoverable key. A provider key alone cannot identify a credit notice. Before
+creating or dispatching grants, verify the current root validation's
+`session.email_grant_contract` equals `receipts-and-status-v1`.
 
 Every method that reaches the provider on behalf of a user also accepts an optional `client_ip`. It is forwarded as
 `X-Forwarded-For` so a trusted BFF can preserve end-user rate-limit attribution. Only

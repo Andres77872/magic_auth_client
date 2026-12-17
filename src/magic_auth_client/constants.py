@@ -59,7 +59,11 @@ PATH_PATREON_ENTITLEMENT_RESYNC = "/internal/users/{user_hash}/entitlements/patr
 # Internal transactional email surface (root user's Bearer) ---------------------
 PATH_INTERNAL_EMAIL_RESOLVE_IDENTITY = "/internal/email/resolve-identity"
 PATH_INTERNAL_EMAIL_SEND_TEMPLATE = "/internal/email/send-template"
+PATH_INTERNAL_EMAIL_RECEIPT = "/internal/email/receipts/lookup"
 PATH_INTERNAL_EMAIL_MESSAGE_STATUS = "/internal/email/message-status"
+PATH_INTERNAL_EMAIL_STATUS_BATCH = "/internal/email/message-status/batch"
+# The credit notice projection covers at most one administrative page.
+CREDIT_NOTICE_BATCH_LIMIT = 200
 # Public liveness probe (no credential) -----------------------------------------
 PATH_PING = "/system/ping"
 

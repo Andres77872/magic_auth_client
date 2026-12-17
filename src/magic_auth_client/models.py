@@ -8,9 +8,9 @@ developed.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, field_validator
 
 
 class _AuthModel(BaseModel):
@@ -117,6 +117,20 @@ class ActionResponse(_AuthModel):
 
     success: bool = True
     message: str | None = None
+
+
+class PublicEmailAcceptance(ActionResponse, _HttpStatusMixin):
+    """A received public request. It cannot attest a change, delivery or account identity."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    success: bool = Field(strict=True)
+
+    @field_validator("success")
+    @classmethod
+    def require_explicit_acceptance(cls, value: bool) -> bool:
+        if value is not True:
+            raise ValueError("Expected an explicit public acceptance")
+        return value
 
 
 
@@ -368,13 +382,72 @@ class EmailIdentityResponse(_AuthModel):
     user_type: str | None = None
 
 
-class TemplateEmailResponse(_AuthModel):
+class TemplateEmailResponse(_HttpStatusMixin):
     """Enqueue result for a transactional template email (provider replies 202)."""
 
-    accepted: bool = False
+    accepted: bool = Field(default=False, strict=True)
     email_message_id: str | None = None
     lifecycle_status: str | None = None
     template_code: str | None = None
+
+
+class InternalEmailReceipt(TemplateEmailResponse):
+    """Complete, closed wire receipt for a recoverable internal admission."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    accepted: bool = Field(strict=True)
+    email_message_id: str = Field(min_length=1, max_length=80, pattern=r"^[a-zA-Z0-9_-]+$")
+    lifecycle_status: Literal["template_email_enqueued"]
+    template_code: str = Field(min_length=1, max_length=100)
+
+    def model_post_init(self, __context: Any) -> None:
+        if self.accepted is not True:
+            raise ValueError("Internal admission was not confirmed")
+
+
+class CreditEmailStatus(_AuthModel):
+    """Only delivery facts for the requested credit notice."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    email_message_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    template_code: Literal["email_credit_grant_notification"]
+    purpose: Literal["delivery_operation"]
+    status: Literal["pending", "processing", "retry", "sent", "delivered", "bounced",
+                    "complained", "suppressed", "dead", "cancelled"]
+    revision: int = Field(gt=0, le=18446744073709551615)
+    uncertain: bool
+
+
+class RejectedEmailStatus(_AuthModel):
+    """Preserve only the disputed identity so a duplicate can never win."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    email_message_id: str | None
+    invalid: Literal[True]
+
+
+class CreditEmailStatusBatch(_HttpStatusMixin):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    items: list[CreditEmailStatus | RejectedEmailStatus]
+
+    @field_validator("items", mode="before")
+    @classmethod
+    def check_items(cls, rows: Any):
+        from .constants import CREDIT_NOTICE_BATCH_LIMIT
+
+        if not isinstance(rows, list) or len(rows) > CREDIT_NOTICE_BATCH_LIMIT:
+            raise ValueError("Invalid status list")
+        result = []
+        for row in rows:
+            try:
+                result.append(CreditEmailStatus.model_validate(row, strict=True))
+            except ValidationError:
+                identity = row.get("email_message_id") if isinstance(row, dict) else None
+                result.append(RejectedEmailStatus(
+                    email_message_id=identity if isinstance(identity, str) and len(identity) <= 64 else None,
+                    invalid=True,
+                ))
+        return result
 
 
 class EmailMessageStatusResponse(_AuthModel):
