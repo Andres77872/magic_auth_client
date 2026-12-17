@@ -142,9 +142,10 @@ them with different 2xx codes that carry meaning (e.g. checkout: `202` created v
 | `request_billing_resync(user_hash, *, bearer_token, project_hash, reason=None)` | `POST /internal/users/{hash}/billing/resync` | billing S2S Bearer; always 202 — read `accepted` / `status` |
 | `get_patreon_entitlement(user_hash, *, bearer_token)` | `GET /internal/users/{hash}/entitlements` | Patreon S2S Bearer; user-scoped (no project); no link → `status="free"` |
 | `request_patreon_resync(user_hash, *, bearer_token, force=False, reason=None)` | `POST /internal/users/{hash}/entitlements/patreon/resync` | Patreon S2S Bearer; always 202 — read `accepted` / `status` |
-| `request_patreon_link(token, *, patreon_email_hint=None, explicit_user_intent=False, confirm_email_match=False)` | `POST /auth/patreon/link/request` | user Bearer; generic accepted body, never returns proof material |
+| `request_patreon_link(token, *, patreon_email_hint=None, explicit_user_intent=False, confirm_email_match=False, public_base_url=None)` | `POST /auth/patreon/link/request` | user Bearer; generic accepted body, never returns proof material |
 | `confirm_patreon_link(token, *, proof_token=None, lookup_id=None, secret=None, explicit_user_intent=False)` | `POST /auth/patreon/link/confirm` | user Bearer; `proof_token` is sent as the provider's `token` field; needs recent reauth |
 | `get_patreon_link_status(token)` | `GET /auth/patreon/link/status` | user Bearer |
+| `get_project_patreon_status(token)` | `GET /auth/validate` then `GET /auth/patreon/link/status` | verifies the configured project first |
 | `unlink_patreon(token, *, explicit_user_intent=False, confirm_unlink=False)` | `DELETE /auth/patreon/link` | user Bearer; never revokes sessions; needs recent reauth |
 | `resolve_email_identity(email, *, bearer_token)` | `POST /internal/email/resolve-identity` | **root** user's Bearer; is this an activated address of an account? |
 | `send_template_email(recipient_email, template_code, *, bearer_token, variables=None, idempotency_key=None, notice_generation=None, provider_idempotency_key=None, priority=None)` | `POST /internal/email/send-template` | **root** user's Bearer; queues a known transactional template |
@@ -158,8 +159,33 @@ an explicit Boolean `success=true`. The response cannot attest a password change
 activation or session loss. Check the current login separately and respect public
 rate limits. An invalid acknowledgement must never trigger an automatic replay.
 
-Patreon is an **entitlement source, never a login provider**: the link routes act on
-the already-authenticated user and mint no session. The internal email bodies carry no
+Patreon links belong to the user across projects. An application backend can
+use its existing client configured with its own `project_hash`.
+
+```python
+status = await auth.get_project_patreon_status(access_token)
+linked = status.is_linked
+reported = status.entitlement.tier_code
+eligible = status.eligible_tier({"silver", "gold"})
+```
+
+A session from another project raises `PermissionError` before the status call.
+When the backend has already checked this session and project for this request,
+`get_patreon_link_status` avoids a second validation. Its `is_linked` may be
+`None` for an indeterminate response. Treat HTTP 503 as temporary unavailability.
+A reported tier can be historical. Only `eligible_tier` checks status, freshness,
+classification version and the application's accepted codes. Each application
+decides what benefit to offer.
+
+For linking, pass `explicit_user_intent=True`, a `patreon_email_hint` and optionally
+`public_base_url` from trusted server configuration. The origin goes in
+`X-Public-Base-Url` for that request only. The server checks its allowlist and
+may enforce a fixed destination. A 202 is neutral. Let the same user confirm
+the emailed code with a recent session. Never consume a proof on a GET or
+send the token to analytics. Warn that unlinking affects all projects and
+invalidates outstanding codes. None of these operations issues a session.
+
+The internal email bodies carry no
 `success`/`message` envelope, so those models do not extend `ActionResponse`.
 
 A BFF that mirrors a provider reply to its own caller can reproduce it exactly with

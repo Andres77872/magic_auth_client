@@ -1267,6 +1267,7 @@ class MagicAuthClient:
         patreon_email_hint: str | None = None,
         explicit_user_intent: bool = False,
         confirm_email_match: bool = False,
+        public_base_url: str | None = None,
         user_agent: str | None = None,
         client_ip: str | None = None,
     ) -> PatreonLinkRequestResponse:
@@ -1276,6 +1277,8 @@ class MagicAuthClient:
         with the same generic accepted body whatever the outcome and never returns proof
         or Patreon account material. ``patreon_email_hint`` is only a lookup hint;
         ``explicit_user_intent`` must be true for the provider to act.
+        The backend may select an allowlisted email destination for this call
+        using ``public_base_url``. A fixed origin on the server takes precedence.
         """
         return await self._request(
             "POST",
@@ -1288,6 +1291,7 @@ class MagicAuthClient:
             },
             headers=_request_headers(
                 bearer_token=token,
+                public_base_url=public_base_url,
                 user_agent=user_agent,
                 client_ip=client_ip,
             ),
@@ -1346,6 +1350,33 @@ class MagicAuthClient:
                 client_ip=client_ip,
             ),
         )
+
+    async def get_project_patreon_status(
+        self,
+        token: str,
+        *,
+        user_agent: str | None = None,
+        client_ip: str | None = None,
+    ) -> PatreonLinkStatusResponse:
+        """Check this project's session, then read its holder's global Patreon status.
+
+        Use get_patreon_link_status directly when the caller has already verified
+        the session and its project in this request. No S2S credential is needed.
+        """
+        expected = self._config.project_hash
+        if not expected or not expected.strip():
+            raise ValueError("A configured project_hash is required")
+        session = await self.validate(token=token, user_agent=user_agent, client_ip=client_ip)
+        if not (
+            "success" in session.model_fields_set
+            and session.success and session.valid and session.user and session.user.user_hash
+            and session.project and session.project.project_hash == expected
+        ):
+            raise PermissionError("Session is not valid for this project")
+        result = await self.get_patreon_link_status(token, user_agent=user_agent, client_ip=client_ip)
+        if result.is_linked is None:
+            raise AuthTransportError("Indeterminate Patreon link response")
+        return result
 
     async def unlink_patreon(
         self,

@@ -7,7 +7,8 @@ developed.
 
 from __future__ import annotations
 
-from datetime import datetime
+from collections.abc import Collection
+from datetime import datetime, timezone
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, field_validator
@@ -358,6 +359,49 @@ class PatreonLinkStatusResponse(ActionResponse, _HttpStatusMixin):
     link_status: str = "none"
     entitlement: PatreonEntitlement | None = None
     retry_after_seconds: int | None = None
+
+    @property
+    def is_linked(self) -> bool | None:
+        """True/False for a verified result, None for a neutral or incomplete reply."""
+        info = self.entitlement
+        if (
+            self.http_status != 200 or not self.success or info is None
+            or not {"success", "link_status"}.issubset(self.model_fields_set)
+            or not {"link_status", "status"}.issubset(info.model_fields_set)
+            or self.link_status != info.link_status
+            or self.link_status not in {"linked", "none", "unlinked", "revoked", "blocked", "pending"}
+            or info.status not in {"active", "pending", "stale", "former", "revoked", "free"}
+            or (info.status == "active" and self.link_status != "linked")
+        ):
+            return None
+        return self.link_status == "linked"
+
+    def eligible_tier(
+        self, accepted_tiers: Collection[str], *, now: datetime | None = None,
+    ) -> str | None:
+        """Return a fresh active tier recognized by this application, otherwise None.
+
+        The original entitlement remains available for display. The service's
+        legacy timestamps without an offset represent UTC.
+        """
+        if isinstance(accepted_tiers, (str, bytes)):
+            raise TypeError("Pass a collection of tier codes")
+        info = self.entitlement
+        if (
+            self.is_linked is not True or info is None or info.status != "active"
+            or info.external_source != "patreon" or info.classification_version != 1
+            or not info.tier_code or info.tier_code not in accepted_tiers
+            or info.last_synced_at is None or info.stale_after is None
+        ):
+            return None
+
+        def utc(value: datetime) -> datetime:
+            return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+        instant = utc(now or datetime.now(timezone.utc))
+        if utc(info.last_synced_at) <= instant < utc(info.stale_after):
+            return info.tier_code
+        return None
 
 
 class PatreonUnlinkResponse(ActionResponse, _HttpStatusMixin):

@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from datetime import datetime, timezone
 
 import httpx
 import pytest
 
 from magic_auth_client import (
     AuthRateLimitError,
+    AuthServerError,
+    AuthTransportError,
     AuthUnauthorizedError,
     PatreonEntitlementResponse,
     PatreonLinkRequestResponse,
@@ -83,6 +87,7 @@ async def test_confirm_patreon_link_neutral_posture_exposes_202(make_client, rec
     resp = await client.confirm_patreon_link("user-token", lookup_id="lk", secret="sec")
 
     assert resp.http_status == 202
+    assert resp.is_linked is None
     assert resp.entitlement is None
     assert body(rec.last) == {"lookup_id": "lk", "secret": "sec", "explicit_user_intent": False}
 
@@ -215,3 +220,96 @@ async def test_request_patreon_resync(make_client, recorder):
     assert resp.status == "queued"
     assert rec.last.url.path == "/internal/users/usr-1/entitlements/patreon/resync"
     assert body(rec.last) == {"force": True, "reason": "support"}
+
+
+async def test_link_origin_is_per_request_even_on_a_shared_pool(make_client, recorder):
+    rec = recorder(lambda _: httpx.Response(202, json={"success": True}))
+    client = make_client(rec)
+    origins = {"a": "https://a.example.test", "b": "https://b.example.test", "default": None}
+    await asyncio.gather(*(
+        client.request_patreon_link(token, public_base_url=origin, explicit_user_intent=True)
+        for token, origin in origins.items()
+    ))
+    assert len(rec.requests) == len(origins)
+    for request in rec.requests:
+        token = request.headers["Authorization"].removeprefix("Bearer ")
+        assert request.headers.get("X-Public-Base-Url") == origins[token]
+        assert "public_base_url" not in body(request)
+
+
+def session(project="PROJ"):
+    return httpx.Response(200, json={
+        "success": True, "valid": True, "user": {"user_hash": "u"},
+        "project": {"project_hash": project},
+    })
+
+
+def linked(**overrides):
+    return {
+        "success": True, "link_status": "linked",
+        "entitlement": {
+            "link_status": "linked", "status": "active", "external_source": "patreon",
+            "tier_code": "silver", "classification_version": 1,
+            "last_synced_at": "2026-01-01T12:00:00", "stale_after": "2026-01-02T12:00:00Z",
+            **overrides,
+        },
+    }
+
+
+async def test_project_status_is_user_scoped_and_policies_are_local(make_client, recorder):
+    def handle(req):
+        if req.url.path == "/auth/validate":
+            return session()
+        assert req.url.path == "/auth/patreon/link/status"
+        assert not req.url.query and not req.content
+        return httpx.Response(200, json=linked())
+    rec = recorder(handle)
+    status = await make_client(rec).get_project_patreon_status("session")
+    assert [req.headers["authorization"] for req in rec.requests] == ["Bearer session"] * 2
+    assert status.is_linked is True
+    now = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+    assert status.eligible_tier({"gold"}, now=now) is None
+    assert status.eligible_tier({"silver", "gold"}, now=now) == "silver"
+    assert status.eligible_tier({"silver"}, now=now.replace(day=2)) is None
+    assert status.eligible_tier({"silver"}, now=now.replace(hour=11)) is None
+    assert status.entitlement.tier_code == "silver"
+    with pytest.raises(TypeError):
+        status.eligible_tier("silver", now=now)
+
+
+async def test_wrong_project_stops_before_status(make_client, recorder):
+    rec = recorder(lambda _: session("other"))
+    with pytest.raises(PermissionError):
+        await make_client(rec).get_project_patreon_status("session")
+    assert [r.url.path for r in rec.requests] == ["/auth/validate"]
+
+
+@pytest.mark.parametrize("changes", [
+    {"status": "pending"}, {"status": "former"}, {"status": "stale"}, {"status": "free"},
+    {"status": "unexpected"}, {"link_status": "unlinked"}, {"external_source": "other"},
+    {"last_synced_at": None}, {"stale_after": None}, {"classification_version": 2},
+    {"tier_code": None}, {"tier_code": "unknown"},
+])
+async def test_historical_unknown_or_incomplete_level_never_qualifies(make_client, recorder, changes):
+    rec = recorder(lambda _: httpx.Response(200, json=linked(**changes)))
+    result = await make_client(rec).get_patreon_link_status("session")
+    assert result.eligible_tier({"silver"}, now=datetime(2026, 1, 1, 13)) is None
+
+
+@pytest.mark.parametrize("change", ["success", "link_status", "entitlement", "inner_status", "inner_link"])
+async def test_missing_evidence_is_not_a_negative_link_result(make_client, recorder, change):
+    payload = linked()
+    if change.startswith("inner_"):
+        del payload["entitlement"]["status" if change == "inner_status" else "link_status"]
+    else:
+        del payload[change]
+    rec = recorder(lambda r: session() if r.url.path == "/auth/validate" else httpx.Response(200, json=payload))
+    with pytest.raises(AuthTransportError):
+        await make_client(rec).get_project_patreon_status("session")
+
+
+async def test_503_is_not_free(make_client, recorder):
+    rec = recorder(lambda _: httpx.Response(503, json={"success": False, "message": "Unavailable"}))
+    with pytest.raises(AuthServerError) as caught:
+        await make_client(rec).get_patreon_link_status("session")
+    assert caught.value.status_code == 503
