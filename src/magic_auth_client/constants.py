@@ -8,7 +8,7 @@ semantic names. ``ERROR_CODE_NAMES`` lets callers branch on the friendly name in
 
 from __future__ import annotations
 
-__version__ = "1.0.7"
+__version__ = "1.0.8"
 
 # Defaults ---------------------------------------------------------------------
 DEFAULT_BASE_URL = "http://localhost:8005"
