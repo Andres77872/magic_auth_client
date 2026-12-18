@@ -108,6 +108,39 @@ def test_offline_identity_and_metadata():
     assert "server-only" not in repr(SERVICE)
 
 
+GEMINI = "https://accountlinking.google.com/clientidmetadata/user_bound_provider/user_bound_custom-mcp-" + "a" * 24
+
+
+@pytest.mark.parametrize("identifier", [GEMINI, "x" * 100, "x" * 101, "x" * 255])
+async def test_client_identifier_round_trips_in_both_projections(make_client, identifier):
+    def reply(request):
+        if request.url.path == "/oauth/introspect":
+            return httpx.Response(200, json={**ACTIVE, "client_id": identifier})
+        return httpx.Response(200, json={"resource_id": "test", "bindings": [
+            {**LINK, "client_id": identifier}, {**LINK, "id": "l2", "client_id": "existing"},
+        ]})
+
+    client = make_client(reply)
+    identity = await client.verify_mcp_token("opaque", resource=SERVICE, policy=POLICY)
+    links = await client.list_mcp_bindings(resource=SERVICE)
+    assert identity.client_id == links[0].client_id == identifier
+    assert links[1].client_id == "existing"
+
+
+@pytest.mark.parametrize("identifier", ["x" * 256, "x y", "x\n", "é", ""])
+async def test_invalid_client_identifier_fails_closed_in_both_projections(make_client, identifier):
+    def reply(request):
+        if request.url.path == "/oauth/introspect":
+            return httpx.Response(200, json={**ACTIVE, "client_id": identifier})
+        return httpx.Response(200, json={"resource_id": "test", "bindings": [{**LINK, "client_id": identifier}]})
+
+    client = make_client(reply)
+    with pytest.raises(MCPServiceError):
+        await client.verify_mcp_token("opaque", resource=SERVICE, policy=POLICY)
+    with pytest.raises(MCPServiceError):
+        await client.list_mcp_bindings(resource=SERVICE)
+
+
 async def test_service_credentials_are_resource_scoped_and_cookie_free():
     def handle(request):
         assert "cookie" not in request.headers

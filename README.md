@@ -374,6 +374,12 @@ the issuer supplies `identity.binding` (id, revision, profile, optional
 immutable legacy restriction key and shared-history indicator). Shared
 restrictions never establish operation ownership. An absent or unknown
 profile denies access.
+Both introspection and binding discovery preserve the exact OAuth `client_id`
+(up to 255 printable ASCII characters without spaces). This includes long
+Client ID Metadata Document URLs such as Gemini's. Upgrade consumers before
+enabling these clients. Earlier versions reject a binding list containing even
+one ID longer than 100 characters.
+
 `list_mcp_bindings(resource=service)` retrieves only this audience's active
 profiles for signed-in reviews. Never use a migration reference in place of
 the OAuth client ID.

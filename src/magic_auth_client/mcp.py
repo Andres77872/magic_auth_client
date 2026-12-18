@@ -7,7 +7,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
@@ -84,8 +84,13 @@ class MCPBinding(BaseModel):
         return self
 
 
+# A published OAuth client ID can be a per-connection HTTPS URL (e.g. Gemini).
+# Keep it intact in both projections, independently of the shorter binding ID.
+MCPClientId = Annotated[str, Field(min_length=1, max_length=255, pattern=r"^[!-~]+$")]
+
+
 class MCPClientBinding(MCPBinding):
-    client_id: str = Field(min_length=1, max_length=100, pattern=r"^[!-~]+$")
+    client_id: MCPClientId
 
 
 class MCPIdentity(BaseModel):
@@ -96,7 +101,7 @@ class MCPIdentity(BaseModel):
     iss: str = Field(min_length=1)
     aud: str = Field(min_length=1)
     sub: str = Field(min_length=1)
-    client_id: str = Field(min_length=1, max_length=100, pattern=r"^[!-~]+$")
+    client_id: MCPClientId
     project_hash: str = Field(min_length=1)
     scope: str
     exp: int
